@@ -652,14 +652,126 @@ final class NoteStore: ObservableObject {
         saveIndexNow()
     }
 
-    func setPDFDisplayMode(_ mode: PDFDisplayMode, for id: UUID) {
+    /// 連続スクロール（1枚キャンバス）と手動ページ（ページ別キャンバス）で同じレイアウト計算を使う
+    private func pdfContinuousPageRects(for doc: PDFDocument, baseWidth: CGFloat) -> [CGRect] {
+        let hPad: CGFloat = 10
+        let vPad: CGFloat = 10
+        let gap: CGFloat = 14
+        let availW = max(baseWidth - hPad * 2, 40)
+        var y: CGFloat = vPad
+        var rects: [CGRect] = []
+        rects.reserveCapacity(doc.pageCount)
+        for idx in 0..<doc.pageCount {
+            guard let page = doc.page(at: idx) else {
+                rects.append(CGRect(x: hPad, y: y, width: availW, height: 1))
+                continue
+            }
+            let box = page.bounds(for: .cropBox)
+            let rot = ((page.rotation % 360) + 360) % 360
+            let pageW = (rot == 90 || rot == 270) ? box.height : box.width
+            let pageH = (rot == 90 || rot == 270) ? box.width : box.height
+            let drawH = availW * (max(pageH, 1) / max(pageW, 1))
+            rects.append(CGRect(x: hPad, y: y, width: availW, height: drawH))
+            y += drawH + gap
+        }
+        return rects
+    }
+
+    private func translateStroke(_ stroke: PKStroke, dy: CGFloat) -> PKStroke {
+        guard abs(dy) > 0.001 else { return stroke }
+        var moved = stroke
+        moved.transform = moved.transform.concatenating(CGAffineTransform(translationX: 0, y: dy))
+        return moved
+    }
+
+    private func migratePDFDrawings(
+        for id: UUID,
+        from oldMode: PDFDisplayMode,
+        to newMode: PDFDisplayMode,
+        note: NoteItem,
+        fallbackWidth: CGFloat
+    ) {
+        guard note.hasPDF else { return }
+        let doc = pdfDocuments[id] ?? PDFDocument(url: pdfURL(id))
+        guard let doc = doc, doc.pageCount > 0 else { return }
+        let vPad: CGFloat = 10
+        let rawWidth = (note.pdfCanonicalWidth ?? 0) > 100 ? note.pdfCanonicalWidth! : fallbackWidth
+        let baseWidth = max(rawWidth > 100 ? rawWidth : 400, 240)
+        let rects = pdfContinuousPageRects(for: doc, baseWidth: baseWidth)
+        guard !rects.isEmpty else { return }
+
+        if oldMode == .continuous && newMode == .paged {
+            let source = splitDrawing(for: id)
+            let hasAnyTarget = (0..<rects.count).contains { !pdfPageDrawing(for: id, page: $0).strokes.isEmpty }
+            if source.strokes.isEmpty && hasAnyTarget {
+                // 既存のページ別書き込みだけが残っている場合は消さずに維持する
+                return
+            }
+            var buckets = Array(repeating: [PKStroke](), count: rects.count)
+            for stroke in source.strokes {
+                let midY = stroke.renderBounds.midY
+                var chosen = 0
+                if rects.count > 1 {
+                    chosen = rects.count - 1
+                    for i in 0..<(rects.count - 1) {
+                        let boundary = (rects[i].maxY + rects[i + 1].minY) * 0.5
+                        if midY < boundary {
+                            chosen = i
+                            break
+                        }
+                    }
+                }
+                let dy = -(rects[chosen].minY - vPad)
+                buckets[chosen].append(translateStroke(stroke, dy: dy))
+            }
+            for i in 0..<rects.count {
+                let key = pdfPageKey(id, page: i)
+                pdfPageDrawings[key] = PKDrawing(strokes: buckets[i])
+                dirtyPDFPages.insert(key)
+            }
+            splitDrawings[id] = PKDrawing()
+            dirtySplit.insert(id)
+        } else if oldMode == .paged && newMode == .continuous {
+            let pageDrawings = (0..<rects.count).map { pdfPageDrawing(for: id, page: $0) }
+            let hasAnySource = pageDrawings.contains { !$0.strokes.isEmpty }
+            let existingTarget = splitDrawing(for: id)
+            if !hasAnySource && !existingTarget.strokes.isEmpty {
+                // 既存の連続スクロール書き込みだけが残っている場合は消さずに維持する
+                return
+            }
+            var merged: [PKStroke] = []
+            for i in 0..<rects.count {
+                let dy = rects[i].minY - vPad
+                for stroke in pageDrawings[i].strokes {
+                    merged.append(translateStroke(stroke, dy: dy))
+                }
+            }
+            splitDrawings[id] = PKDrawing(strokes: merged)
+            dirtySplit.insert(id)
+            for i in 0..<rects.count {
+                let key = pdfPageKey(id, page: i)
+                pdfPageDrawings[key] = PKDrawing()
+                dirtyPDFPages.insert(key)
+            }
+        }
+    }
+
+    func setPDFDisplayMode(_ mode: PDFDisplayMode, for id: UUID, fallbackWidth: CGFloat = 0) {
         guard let index = notes.firstIndex(where: { $0.id == id }) else { return }
-        guard notes[index].pdfDisplayMode != mode else { return }
+        let oldMode = notes[index].pdfDisplayMode
+        guard oldMode != mode else { return }
         flush()
+        migratePDFDrawings(
+            for: id,
+            from: oldMode,
+            to: mode,
+            note: notes[index],
+            fallbackWidth: fallbackWidth
+        )
         notes[index].pdfDisplayMode = mode
         notes[index].updatedAt = Date()
         dirtyIndex = true
-        saveIndexNow()
+        flush()
     }
 
     func setPDFPage(_ pageIndex: Int, for id: UUID) {

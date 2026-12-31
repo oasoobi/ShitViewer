@@ -1726,7 +1726,12 @@ struct ContentView: View {
                     ForEach(PDFDisplayMode.allCases) { m in
                         let isActive = (note.pdfDisplayMode == m)
                         Button {
-                            store.setPDFDisplayMode(m, for: note.id)
+                            guard note.pdfDisplayMode != m else { return }
+                            if let live = splitCanvas.canvasView?.drawing {
+                                store.setActiveNoteDrawing(live, for: note)
+                            }
+                            let fallbackW = max(note.pdfCanonicalWidth ?? lastNotePaneWidth, 240)
+                            store.setPDFDisplayMode(m, for: note.id, fallbackWidth: fallbackW)
                         } label: {
                             Text(m.title)
                                 .font(.subheadline.weight(.bold))
