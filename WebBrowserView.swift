@@ -976,6 +976,127 @@ private enum StudySessionStore {
     }
 }
 
+// MARK: - 問題コード自動学習 & 直リンク生成（JSON 検索 0 件時・高速ジャンプ用の任意フォールバック）
+
+enum StudyCodeEngine {
+    private static let learnedPrefixesKey = "\(AppConfig.storageKeyPrefix).learnedPrefixes.v1"
+    private static let learnedSubsKey = "\(AppConfig.storageKeyPrefix).learnedSubs.v1"
+    private static let lastBookIDKey = "\(AppConfig.storageKeyPrefix).lastBookID.v1"
+    private static let codeRegex = try? NSRegularExpression(pattern: "^(.*?)([A-Za-z])(\\d{3})$")
+    private static let queryRegex = try? NSRegularExpression(pattern: "^([^0-9]+?)\\s*(\\d+)$")
+
+    static func learn(from urlString: String) {
+        guard let url = URL(string: urlString),
+              let host = url.host?.lowercased(),
+              AppConfig.sessionHostKeywords.contains(where: { !$0.isEmpty && host.contains($0.lowercased()) }),
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return }
+
+        let bookID = components.queryItems?.first(where: { $0.name == "id" })?.value ?? ""
+        guard !bookID.isEmpty else { return }
+        let sub = components.queryItems?.first(where: { $0.name == "sub" })?.value ?? ""
+
+        UserDefaults.standard.set(bookID, forKey: lastBookIDKey)
+        if !sub.isEmpty {
+            var subs = (UserDefaults.standard.dictionary(forKey: learnedSubsKey) as? [String: String]) ?? [:]
+            if subs[bookID] != sub {
+                subs[bookID] = sub
+                UserDefaults.standard.set(subs, forKey: learnedSubsKey)
+            }
+        }
+
+        guard !AppConfig.slideViewerPath.isEmpty,
+              url.path.hasSuffix(AppConfig.slideViewerPath),
+              let frag = components.fragment else { return }
+        let pageVal = frag.components(separatedBy: "&")
+            .first(where: { $0.hasPrefix("page=") })
+            .map { String($0.dropFirst(5)) } ?? ""
+        guard let codeRegex = codeRegex else { return }
+        let ns = pageVal as NSString
+        guard let m = codeRegex.firstMatch(in: pageVal, range: NSRange(location: 0, length: ns.length)) else { return }
+        let prefix = ns.substring(with: m.range(at: 1))
+        guard !prefix.isEmpty else { return }
+
+        var prefixes = (UserDefaults.standard.dictionary(forKey: learnedPrefixesKey) as? [String: String]) ?? [:]
+        if prefixes[bookID] != prefix {
+            prefixes[bookID] = prefix
+            UserDefaults.standard.set(prefixes, forKey: learnedPrefixesKey)
+        }
+    }
+
+    static func buildDirectHit(for rawQuery: String, currentURL: String) -> ProblemSearchHit? {
+        guard !AppConfig.slideViewerPath.isEmpty else { return nil }
+        guard let baseURL = URL(string: currentURL),
+              let scheme = baseURL.scheme,
+              let host = baseURL.host else { return nil }
+        let origin = "\(scheme)://\(host)"
+
+        let components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
+        let activeBookID = components?.queryItems?.first(where: { $0.name == "id" })?.value
+        let fallbackBookID = UserDefaults.standard.string(forKey: lastBookIDKey)
+        guard let bookID = (activeBookID?.isEmpty == false ? activeBookID : fallbackBookID), !bookID.isEmpty else { return nil }
+
+        let learnedSubs = (UserDefaults.standard.dictionary(forKey: learnedSubsKey) as? [String: String]) ?? [:]
+        let activeSub = components?.queryItems?.first(where: { $0.name == "sub" })?.value
+        let sub = (activeSub?.isEmpty == false ? activeSub : learnedSubs[bookID]) ?? ""
+        guard !sub.isEmpty else { return nil }
+
+        let learnedPrefixes = (UserDefaults.standard.dictionary(forKey: learnedPrefixesKey) as? [String: String]) ?? [:]
+        guard let prefix = learnedPrefixes[bookID] ?? ProblemCodeConfig.seedPrefixes[bookID], !prefix.isEmpty else { return nil }
+
+        let compact = rawQuery
+            .replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: "　", with: "")
+        guard let queryRegex = queryRegex else { return nil }
+        let ns = compact as NSString
+        guard let m = queryRegex.firstMatch(in: compact, range: NSRange(location: 0, length: ns.length)) else { return nil }
+        let kind = ns.substring(with: m.range(at: 1))
+        guard let num = Int(ns.substring(with: m.range(at: 2))), num > 0, num < 1000 else { return nil }
+
+        guard let typeMap = ProblemCodeConfig.typeLetterMaps.first(where: { bookID.contains($0.key) })?.value,
+              let letter = typeMap[kind], !letter.isEmpty else { return nil }
+
+        let code = String(format: "%@%@%03d", prefix, letter, num)
+        var target = URLComponents(string: origin + AppConfig.slideViewerPath)
+        target?.queryItems = [
+            URLQueryItem(name: "id", value: bookID),
+            URLQueryItem(name: "sub", value: sub)
+        ]
+        target?.fragment = "page=\(code)"
+        guard let urlStr = target?.url?.absoluteString else { return nil }
+
+        return ProblemSearchHit(
+            title: "\(kind)\(num)",
+            pageNum: 0,
+            pageLabel: "直リンク",
+            slideURL: urlStr,
+            snippet: "コード \(code)（URL直ジャンプ）"
+        )
+    }
+
+    static func buildDirectPaperURL(printPage: Int, currentURL: String) -> URL? {
+        guard !ProblemCodeConfig.paperViewerPath.isEmpty, printPage > 0,
+              let baseURL = URL(string: currentURL),
+              let scheme = baseURL.scheme,
+              let host = baseURL.host else { return nil }
+        let components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
+        let activeBookID = components?.queryItems?.first(where: { $0.name == "id" })?.value
+        let fallbackBookID = UserDefaults.standard.string(forKey: lastBookIDKey)
+        guard let bookID = (activeBookID?.isEmpty == false ? activeBookID : fallbackBookID), !bookID.isEmpty else { return nil }
+        let learnedSubs = (UserDefaults.standard.dictionary(forKey: learnedSubsKey) as? [String: String]) ?? [:]
+        let activeSub = components?.queryItems?.first(where: { $0.name == "sub" })?.value
+        let sub = (activeSub?.isEmpty == false ? activeSub : learnedSubs[bookID]) ?? ""
+        guard !sub.isEmpty else { return nil }
+
+        var target = URLComponents(string: "\(scheme)://\(host)\(ProblemCodeConfig.paperViewerPath)")
+        target?.queryItems = [
+            URLQueryItem(name: "id", value: bookID),
+            URLQueryItem(name: "sub", value: sub)
+        ]
+        target?.fragment = "page=page\(printPage)"
+        return target?.url
+    }
+}
+
 // MARK: - WebViewModel
 
 final class WebViewModel: ObservableObject {
@@ -1239,20 +1360,31 @@ final class WebViewModel: ObservableObject {
                             snippet: snippet
                         )
                     }
-                    self.searchHits = parsed
+                    var finalHits = parsed
                     let totalFound = (obj["totalFound"] as? Int) ?? parsed.count
                     var statusMsg: String? = nil
-                    if parsed.isEmpty {
+                    if finalHits.isEmpty, let direct = StudyCodeEngine.buildDirectHit(for: query, currentURL: self.currentURLString) {
+                        finalHits = [direct]
+                        statusMsg = "JSON 未登録のため問題コード直リンク（\(direct.snippet)）を作成しました"
+                    } else if finalHits.isEmpty {
                         statusMsg = "「\(query)」は見つかりませんでした（番号のみで試すか、例題/練習を変えてみてください）"
-                    } else if totalFound > parsed.count {
-                        statusMsg = "全 \(totalFound) 件中、先頭 \(parsed.count) 件を表示中（例題/練習などを付けると絞れます）"
+                    } else if totalFound > finalHits.count {
+                        statusMsg = "全 \(totalFound) 件中、先頭 \(finalHits.count) 件を表示中（例題/練習などを付けると絞れます）"
                     }
+                    self.searchHits = finalHits
                     self.searchStatusMessage = statusMsg
-                    completion?(parsed, statusMsg)
+                    completion?(finalHits, statusMsg)
                 case .failure(let error):
-                    let msg = "検索エラー: \(error.localizedDescription)"
-                    self.searchStatusMessage = msg
-                    completion?([], msg)
+                    if let direct = StudyCodeEngine.buildDirectHit(for: query, currentURL: self.currentURLString) {
+                        let msg = "JSON 検索に失敗したため問題コード直リンク（\(direct.snippet)）に切り替えました"
+                        self.searchHits = [direct]
+                        self.searchStatusMessage = msg
+                        completion?([direct], msg)
+                    } else {
+                        let msg = "検索エラー: \(error.localizedDescription)"
+                        self.searchStatusMessage = msg
+                        completion?([], msg)
+                    }
                 }
             }
         }
@@ -1853,6 +1985,7 @@ struct StudyWebView: UIViewRepresentable {
             }
             updateNavigationState(webView)
             if let url = webView.url, let host = url.host?.lowercased() {
+                StudyCodeEngine.learn(from: url.absoluteString)
                 if AppConfig.cookieDomains.contains(where: { !$0.isEmpty && host.contains($0.lowercased()) }) {
                     StudyCookieVault.save(from: webView.configuration.websiteDataStore.httpCookieStore)
                 }
@@ -1911,8 +2044,10 @@ struct StudyWebView: UIViewRepresentable {
                 if model.currentURLString != urlString {
                     model.currentURLString = urlString
                 }
-                let isSlide = urlString.contains("slide viewer")
-                let isBook = urlString.contains("viewer.html") && !isSlide
+                StudyCodeEngine.learn(from: urlString)
+                let slideKey = AppConfig.slideViewerPath.isEmpty ? "__disabled__" : AppConfig.slideViewerPath
+                let isSlide = urlString.contains(slideKey)
+                let isBook = !isSlide && AppConfig.studyPagePathKeywords.contains(where: { !$0.isEmpty && urlString.contains($0) })
                 if isSlide || isBook {
                     StudySessionStore.saveLastStudyURL(urlString)
                 }
