@@ -33,33 +33,45 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Assemble SViewerPencil.swiftpm
+      - name: Inject AppConfig.swift
+        env:
+          APP_CONFIG_SWIFT: ${{ secrets.APP_CONFIG_SWIFT }}
         run: |
           set -euo pipefail
-          mkdir -p build/SViewerPencil.swiftpm
-          cp Package.swift build/SViewerPencil.swiftpm/
-          cp ./*.swift build/SViewerPencil.swiftpm/
-          for f in Package.swift SViewerPencilApp.swift ContentView.swift Models.swift PencilCanvasView.swift WebBrowserView.swift; do
-            if [ ! -f "build/SViewerPencil.swiftpm/$f" ]; then
+          if [ -n "${APP_CONFIG_SWIFT}" ]; then
+            printf '%s\n' "${APP_CONFIG_SWIFT}" > AppConfig.swift
+            echo "Injected AppConfig.swift from secret."
+          else
+            cp AppConfig.example.swift AppConfig.swift
+            echo "::warning::APP_CONFIG_SWIFT secret is empty; using AppConfig.example.swift."
+          fi
+
+      - name: Assemble StudyViewer.swiftpm
+        run: |
+          set -euo pipefail
+          mkdir -p build/StudyViewer.swiftpm
+          cp Package.swift build/StudyViewer.swiftpm/
+          cp ./*.swift build/StudyViewer.swiftpm/
+          rm -f build/StudyViewer.swiftpm/AppConfig.example.swift
+          for f in Package.swift StudyViewerApp.swift AppConfig.swift ContentView.swift Models.swift PencilCanvasView.swift WebBrowserView.swift; do
+            if [ ! -f "build/StudyViewer.swiftpm/$f" ]; then
               echo "::error::missing required file: $f"
               exit 1
             fi
           done
-          echo "--- contents of SViewerPencil.swiftpm ---"
-          ls -la build/SViewerPencil.swiftpm
+          ls -la build/StudyViewer.swiftpm
 
       - name: Create zip
         run: |
           set -euo pipefail
-          (cd build && zip -r ../SViewerPencil.swiftpm.zip SViewerPencil.swiftpm)
-          unzip -t SViewerPencil.swiftpm.zip
-          ls -la SViewerPencil.swiftpm.zip
+          (cd build && zip -r ../StudyViewer.swiftpm.zip StudyViewer.swiftpm)
+          unzip -t StudyViewer.swiftpm.zip
 
       - name: Upload SwiftPM artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SViewerPencil-swiftpm
-          path: SViewerPencil.swiftpm.zip
+          name: StudyViewer-swiftpm
+          path: StudyViewer.swiftpm.zip
           if-no-files-found: error
 
   build-ipa:
@@ -70,6 +82,19 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Inject AppConfig.swift
+        env:
+          APP_CONFIG_SWIFT: ${{ secrets.APP_CONFIG_SWIFT }}
+        run: |
+          set -euo pipefail
+          if [ -n "${APP_CONFIG_SWIFT}" ]; then
+            printf '%s\n' "${APP_CONFIG_SWIFT}" > AppConfig.swift
+            echo "Injected AppConfig.swift from secret."
+          else
+            cp AppConfig.example.swift AppConfig.swift
+            echo "::warning::APP_CONFIG_SWIFT secret is empty; using AppConfig.example.swift."
+          fi
 
       - name: Show Xcode and SDK versions
         run: |
@@ -96,15 +121,11 @@ jobs:
           rm -rf "$PROJ"
           mkdir -p "$PROJ/Sources" "$PROJ/Assets.xcassets/AppIcon.appiconset"
           cp ./*.swift "$PROJ/Sources/"
+          rm -f "$PROJ/Sources/Package.swift" "$PROJ/Sources/AppConfig.example.swift"
           cp AppIcon.png "$PROJ/Assets.xcassets/AppIcon.appiconset/AppIcon.png"
 
           cat > "$PROJ/Assets.xcassets/Contents.json" <<'JSON'
-          {
-            "info" : {
-              "author" : "xcode",
-              "version" : 1
-            }
-          }
+          { "info" : { "author" : "xcode", "version" : 1 } }
           JSON
 
           cat > "$PROJ/Assets.xcassets/AppIcon.appiconset/Contents.json" <<'JSON'
@@ -117,10 +138,7 @@ jobs:
                 "size" : "1024x1024"
               }
             ],
-            "info" : {
-              "author" : "xcode",
-              "version" : 1
-            }
+            "info" : { "author" : "xcode", "version" : 1 }
           }
           JSON
 
@@ -229,45 +247,23 @@ jobs:
 
           cd "$PROJ"
           xcodegen generate
-          ls -la
 
       - name: Build unsigned app
         run: |
           set -euo pipefail
           cd build/ipa-proj
-          xcodebuild \
-            -project ShitViewer.xcodeproj \
-            -scheme ShitViewer \
-            -configuration Release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath DerivedData \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            build
+          xcodebuild             -project ShitViewer.xcodeproj             -scheme ShitViewer             -configuration Release             -sdk iphoneos             -destination 'generic/platform=iOS'             -derivedDataPath DerivedData             CODE_SIGNING_ALLOWED=NO             CODE_SIGNING_REQUIRED=NO             CODE_SIGN_IDENTITY=""             build
 
       - name: Package unsigned IPA
         run: |
           set -euo pipefail
           APP=build/ipa-proj/DerivedData/Build/Products/Release-iphoneos/ShitViewer.app
-          if [ ! -d "$APP" ]; then
-            echo "::error::ShitViewer.app not found at $APP"
-            find build/ipa-proj/DerivedData -maxdepth 4 -name "*.app" || true
-            exit 1
-          fi
           rm -rf build/Payload ShitViewer-unsigned.ipa
           mkdir -p build/Payload
           cp -R "$APP" build/Payload/ShitViewer.app
           (cd build && zip -r -y ../ShitViewer-unsigned.ipa Payload)
-          echo "--- top-level entries ---"
-          unzip -l ShitViewer-unsigned.ipa | head -40
+          unzip -l ShitViewer-unsigned.ipa | head -30
           ls -la ShitViewer-unsigned.ipa
-          echo "--- built Info.plist ---"
-          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist"
-          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist"
-          /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Info.plist"
-          /usr/libexec/PlistBuddy -c "Print :CFBundleIcons" "$APP/Info.plist" || true
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
