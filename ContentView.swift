@@ -3834,13 +3834,14 @@ private struct AssignmentListSheet: View {
 
             func finishOpen(_ hit: ProblemSearchHit) {
                 self.webModel.selectSearchHit(hit, preferPaper: false)
+                let chapSuffix = hit.snippet.isEmpty ? "" : "（\(hit.snippet)）"
                 if openScratchpad && !self.isFromScratchpad {
                     self.onSwitchToScratchpad()
-                    self.onOpenedProblem("\(hit.title) をメモ用紙で開きました")
+                    self.onOpenedProblem("\(hit.title)\(chapSuffix) をメモ用紙で開きました")
                 } else if self.isFromScratchpad {
-                    self.onOpenedProblem("\(hit.title) に切替（元 PDF も P\(item.pdfPageIndex + 1)）")
+                    self.onOpenedProblem("\(hit.title)\(chapSuffix) に切替（元 PDF も P\(item.pdfPageIndex + 1)）")
                 } else {
-                    self.onOpenedProblem("\(hit.title) を開きました")
+                    self.onOpenedProblem("\(hit.title)\(chapSuffix) を開きました")
                 }
                 self.dismiss()
             }
@@ -3856,17 +3857,117 @@ private struct AssignmentListSheet: View {
                 return true
             }
 
+            func mathUnitScore(text: String, snippet: String) -> Int {
+                let lowT = text.lowercased()
+                let lowS = snippet.lowercased()
+                if lowT.isEmpty || lowS.isEmpty { return 0 }
+                var score = 0
+
+                // 1) 直接の文字一致（2文字以上の漢字熟語・英数キーワード）
+                let pattern = "[\\p{Han}]{2,}|[a-z]{2,}"
+                if let regex = try? NSRegularExpression(pattern: pattern, options: []) {
+                    let ns = lowT as NSString
+                    let matches = regex.matches(in: lowT, range: NSRange(location: 0, length: ns.length))
+                    var seen = Set<String>()
+                    for m in matches {
+                        let tok = ns.substring(with: m.range)
+                        guard seen.insert(tok).inserted else { continue }
+                        if lowS.contains(tok) {
+                            score += (tok.count >= 3 ? 10 : 6)
+                        }
+                    }
+                }
+
+                // 2) 数学単元シノニム判定（問題文・記号 ↔ 章見出し）
+                let unitGroups: [(triggers: [String], chapterWords: [String])] = [
+                    (["三角比", "三角関数", "正弦", "余弦", "正接", "sin", "cos", "tan", "θ", "°", "三角形", "鋭角", "鈍角", "弧度", "ラジアン", "単位円"],
+                     ["三角比", "三角関数", "正弦", "余弦", "正接", "三角形"]),
+                    (["互除法", "不定方程式", "ユークリッド", "整数", "約数", "倍数", "素数", "最大公約", "最小公倍", "剰余", "余り", "n進", "mod", "gcd", "lcm"],
+                     ["ユークリッド", "互除法", "不定方程式", "整数", "約数", "倍数", "剰余", "n進"]),
+                    (["2次関数", "二次関数", "放物線", "頂点", "平方完成", "判別式", "平行移動", "最大値", "最小値", "定義域", "値域", "軸"],
+                     ["2次関数", "二次関数", "放物線", "2次方程式", "2次不等式", "最大", "最小"]),
+                    (["集合", "命題", "必要条件", "十分条件", "対偶", "背理法", "否定", "ベン図", "∈", "⊂", "∪", "∩", "ド・モルガン"],
+                     ["集合", "命題", "条件", "対偶", "背理法"]),
+                    (["データ", "平均値", "中央値", "最頻値", "分散", "標準偏差", "四分位", "箱ひげ", "相関", "散布図", "ヒストグラム", "外れ値", "共分散"],
+                     ["データ", "分散", "標準偏差", "四分位", "相関", "散布図", "箱ひげ"]),
+                    (["場合の数", "順列", "組合せ", "組み合わせ", "確率", "期待値", "反復試行", "余事象", "円順列", "重複", "事象"],
+                     ["場合の数", "順列", "組合せ", "確率", "期待値", "試行"]),
+                    (["図形の性質", "接線", "方べき", "チェバ", "メネラウス", "内接", "外接", "二等分線", "円周角", "重心", "内心", "外心", "多面体", "オイラー"],
+                     ["図形の性質", "三角形の性質", "円の性質", "作図", "空間図形", "多面体", "方べき", "チェバ", "メネラウス"]),
+                    (["数と式", "因数分解", "展開", "対称式", "有理化", "絶対値", "2重根号", "不等式", "恒等式", "複素数", "高次方程式"],
+                     ["数と式", "因数分解", "実数", "絶対値", "1次不等式", "式と証明", "複素数"]),
+                    (["図形と方程式", "軌跡", "領域", "内分", "外分", "点と直線"],
+                     ["図形と方程式", "直線", "円", "軌跡", "領域"]),
+                    (["指数", "対数", "log", "常用対数", "底の変換"],
+                     ["指数", "対数"]),
+                    (["微分", "積分", "導関数", "極大", "極小", "極値", "定積分", "不定積分", "∫"],
+                     ["微分", "積分", "導関数", "面積"]),
+                    (["数列", "等差", "等比", "漸化式", "帰納法", "階差", "σ", "∑", "Σ"],
+                     ["数列", "漸化式", "帰納法"]),
+                    (["ベクトル", "内積", "位置ベクトル", "法線"],
+                     ["ベクトル", "内積"])
+                ]
+                for group in unitGroups {
+                    let triggerHits = group.triggers.filter { lowT.contains($0) }.count
+                    if triggerHits > 0 && group.chapterWords.contains(where: { lowS.contains($0) }) {
+                        score += 8 + min(triggerHits * 3, 9)
+                    }
+                }
+                return score
+            }
+
+            func scoreCandidate(_ hit: ProblemSearchHit) -> Int {
+                let snippet = hit.snippet
+                guard !snippet.isEmpty else { return 0 }
+                // 当該問題の topic を最優先
+                let directText = [item.topic ?? "", item.bookHint ?? ""].joined(separator: " ")
+                var total = mathUnitScore(text: directText, snippet: snippet) * 3
+                // 同一ページ（または前後1ページ）の他問題の topic も補助ヒントに加味
+                let samePageTopics = self.allItems
+                    .filter { $0.id != item.id && $0.pdfPageIndex == item.pdfPageIndex }
+                    .compactMap { $0.topic }
+                    .joined(separator: " ")
+                total += mathUnitScore(text: samePageTopics, snippet: snippet)
+                if total == 0 {
+                    let nearPageTopics = self.allItems
+                        .filter { $0.id != item.id && abs($0.pdfPageIndex - item.pdfPageIndex) == 1 }
+                        .compactMap { $0.topic }
+                        .joined(separator: " ")
+                    total += mathUnitScore(text: nearPageTopics, snippet: snippet)
+                }
+                return total
+            }
+
+            func resolveAndOpen(_ candidates: [ProblemSearchHit]) {
+                guard !candidates.isEmpty else {
+                    self.statusBanner = "「\(item.label)」が見つかりませんでした。"
+                    return
+                }
+                if candidates.count == 1 {
+                    finishOpen(candidates[0])
+                    return
+                }
+                let scored = candidates
+                    .map { (hit: $0, score: scoreCandidate($0)) }
+                    .sorted { a, b in
+                        if a.score != b.score { return a.score > b.score }
+                        return a.hit.pageNum < b.hit.pageNum
+                    }
+                // 単元・キーワードのスコアが明確にトップ1なら、候補ポップアップを出さず1タップで即オープン
+                if scored[0].score > 0 && scored[0].score > scored[1].score {
+                    finishOpen(scored[0].hit)
+                    return
+                }
+                self.pendingCandidatesItem = item
+                self.pendingCandidates = scored.map(\.hit)
+            }
+
             let specificPrefixes = ["基本", "重要", "応用", "発展"]
 
             if item.isSpecificExample {
                 // 「基本例題136」などの指定がある場合は同じ種類のみ許可（重要例題136等と絶対に混ぜない）
                 let strictHits = hits.filter { matchesWithBoundary($0.title, exactQuery: normQ) }
-                if strictHits.count == 1 {
-                    finishOpen(strictHits[0])
-                    return
-                }
-                self.pendingCandidatesItem = item
-                self.pendingCandidates = strictHits.isEmpty ? hits : strictHits
+                resolveAndOpen(strictHits.isEmpty ? hits : strictHits)
                 return
             }
 
@@ -3878,38 +3979,19 @@ private struct AssignmentListSheet: View {
                     let before = String(nt[..<r.lowerBound])
                     return !specificPrefixes.contains(where: { before.hasSuffix($0) })
                 }
-                if bareHits.count == 1 {
-                    finishOpen(bareHits[0])
+                if !bareHits.isEmpty {
+                    resolveAndOpen(bareHits)
                     return
                 }
-                if bareHits.count > 1 {
-                    self.pendingCandidatesItem = item
-                    self.pendingCandidates = bareHits
-                    return
-                }
-                // 純粋な「例題」が無い教材（教材）では、候補が1件だけなら即オープン・複数なら種類バッジ付きで選択
+                // 純粋な「例題」が無い教材では、単元スコアで1件に絞れれば即オープン・同点のみ選択
                 let numHits = hits.filter { matchesWithBoundary($0.title, exactQuery: normQ) }
-                if numHits.count == 1 {
-                    finishOpen(numHits[0])
-                    return
-                }
-                self.pendingCandidatesItem = item
-                self.pendingCandidates = numHits.isEmpty ? hits : numHits
+                resolveAndOpen(numHits.isEmpty ? hits : numHits)
                 return
             }
 
             // 練習・演習・EX などその他
-            if hits.count == 1 {
-                finishOpen(hits[0])
-                return
-            }
             let exactMatches = hits.filter { matchesWithBoundary($0.title, exactQuery: normQ) }
-            if exactMatches.count == 1 {
-                finishOpen(exactMatches[0])
-                return
-            }
-            self.pendingCandidatesItem = item
-            self.pendingCandidates = exactMatches.isEmpty ? hits : exactMatches
+            resolveAndOpen(exactMatches.isEmpty ? hits : exactMatches)
         }
     }
 }
