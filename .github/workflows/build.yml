@@ -1,0 +1,277 @@
+name: Build IPA & SwiftPM
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - README.md
+      - .gitignore
+  workflow_dispatch:
+    inputs:
+      build_ipa:
+        description: "署名なし IPA をビルド (macos-26)"
+        type: boolean
+        default: true
+      build_swiftpm:
+        description: "SwiftPM zip を作成 (ubuntu-latest)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-swiftpm:
+    name: SwiftPM zip (ubuntu-latest)
+    runs-on: ubuntu-latest
+    if: github.event_name != 'workflow_dispatch' || inputs.build_swiftpm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Assemble SViewerPencil.swiftpm
+        run: |
+          set -euo pipefail
+          mkdir -p build/SViewerPencil.swiftpm
+          cp Package.swift build/SViewerPencil.swiftpm/
+          cp ./*.swift build/SViewerPencil.swiftpm/
+          for f in Package.swift SViewerPencilApp.swift ContentView.swift Models.swift PencilCanvasView.swift WebBrowserView.swift; do
+            if [ ! -f "build/SViewerPencil.swiftpm/$f" ]; then
+              echo "::error::missing required file: $f"
+              exit 1
+            fi
+          done
+          echo "--- contents of SViewerPencil.swiftpm ---"
+          ls -la build/SViewerPencil.swiftpm
+
+      - name: Create zip
+        run: |
+          set -euo pipefail
+          (cd build && zip -r ../SViewerPencil.swiftpm.zip SViewerPencil.swiftpm)
+          unzip -t SViewerPencil.swiftpm.zip
+          ls -la SViewerPencil.swiftpm.zip
+
+      - name: Upload SwiftPM artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SViewerPencil-swiftpm
+          path: SViewerPencil.swiftpm.zip
+          if-no-files-found: error
+
+  build-ipa:
+    name: Unsigned IPA (macos-26)
+    runs-on: macos-26
+    timeout-minutes: 25
+    if: github.event_name != 'workflow_dispatch' || inputs.build_ipa
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show Xcode and SDK versions
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          swift --version
+          sw_vers
+
+      - name: Ensure XcodeGen
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          set -euo pipefail
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Prepare temporary Xcode project
+        run: |
+          set -euo pipefail
+          PROJ=build/ipa-proj
+          rm -rf "$PROJ"
+          mkdir -p "$PROJ/Sources" "$PROJ/Assets.xcassets/AppIcon.appiconset"
+          cp ./*.swift "$PROJ/Sources/"
+          cp AppIcon.png "$PROJ/Assets.xcassets/AppIcon.appiconset/AppIcon.png"
+
+          cat > "$PROJ/Assets.xcassets/Contents.json" <<'JSON'
+          {
+            "info" : {
+              "author" : "xcode",
+              "version" : 1
+            }
+          }
+          JSON
+
+          cat > "$PROJ/Assets.xcassets/AppIcon.appiconset/Contents.json" <<'JSON'
+          {
+            "images" : [
+              {
+                "filename" : "AppIcon.png",
+                "idiom" : "universal",
+                "platform" : "ios",
+                "size" : "1024x1024"
+              }
+            ],
+            "info" : {
+              "author" : "xcode",
+              "version" : 1
+            }
+          }
+          JSON
+
+          cat > "$PROJ/Info.plist" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleDevelopmentRegion</key>
+            <string>$(DEVELOPMENT_LANGUAGE)</string>
+            <key>CFBundleDisplayName</key>
+            <string>ShitViewer</string>
+            <key>CFBundleExecutable</key>
+            <string>$(EXECUTABLE_NAME)</string>
+            <key>CFBundleIdentifier</key>
+            <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+            <key>CFBundleInfoDictionaryVersion</key>
+            <string>6.0</string>
+            <key>CFBundleName</key>
+            <string>ShitViewer</string>
+            <key>CFBundlePackageType</key>
+            <string>APPL</string>
+            <key>CFBundleShortVersionString</key>
+            <string>0.1</string>
+            <key>CFBundleVersion</key>
+            <string>${{ github.run_number }}</string>
+            <key>ITSAppUsesNonExemptEncryption</key>
+            <false/>
+            <key>LSRequiresIPhoneOS</key>
+            <true/>
+            <key>LSSupportsOpeningDocumentsInPlace</key>
+            <true/>
+            <key>NSPhotoLibraryAddUsageDescription</key>
+            <string>AIスクショや書き出し画像を写真ライブラリに保存するために使用します。</string>
+            <key>UIApplicationSceneManifest</key>
+            <dict>
+              <key>UIApplicationSupportsMultipleScenes</key>
+              <false/>
+            </dict>
+            <key>UIApplicationSupportsIndirectInputEvents</key>
+            <true/>
+            <key>UIFileSharingEnabled</key>
+            <true/>
+            <key>UILaunchScreen</key>
+            <dict/>
+            <key>UISupportedInterfaceOrientations</key>
+            <array>
+              <string>UIInterfaceOrientationPortrait</string>
+              <string>UIInterfaceOrientationLandscapeLeft</string>
+              <string>UIInterfaceOrientationLandscapeRight</string>
+            </array>
+            <key>UISupportedInterfaceOrientations~ipad</key>
+            <array>
+              <string>UIInterfaceOrientationPortrait</string>
+              <string>UIInterfaceOrientationPortraitUpsideDown</string>
+              <string>UIInterfaceOrientationLandscapeLeft</string>
+              <string>UIInterfaceOrientationLandscapeRight</string>
+            </array>
+          </dict>
+          </plist>
+          PLIST
+
+          cat > "$PROJ/project.yml" <<'YAML'
+          name: ShitViewer
+          options:
+            bundleIdPrefix: me.oasoobi
+            deploymentTarget:
+              iOS: "16.0"
+            createIntermediateGroups: true
+          settings:
+            base:
+              SWIFT_VERSION: "5.0"
+          targets:
+            ShitViewer:
+              type: application
+              platform: iOS
+              deploymentTarget: "16.0"
+              sources:
+                - path: Sources
+                - path: Assets.xcassets
+              settings:
+                base:
+                  PRODUCT_NAME: ShitViewer
+                  PRODUCT_BUNDLE_IDENTIFIER: me.oasoobi.shitviewer
+                  INFOPLIST_FILE: Info.plist
+                  GENERATE_INFOPLIST_FILE: "NO"
+                  ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+                  TARGETED_DEVICE_FAMILY: "1,2"
+                  SWIFT_VERSION: "5.0"
+                  IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+                  CURRENT_PROJECT_VERSION: "${{ github.run_number }}"
+                  MARKETING_VERSION: "0.1"
+                  CODE_SIGNING_ALLOWED: "NO"
+                  CODE_SIGNING_REQUIRED: "NO"
+                  CODE_SIGN_IDENTITY: ""
+                  DEVELOPMENT_TEAM: ""
+                  ENABLE_BITCODE: "NO"
+          schemes:
+            ShitViewer:
+              build:
+                targets:
+                  ShitViewer: all
+              run:
+                config: Release
+          YAML
+
+          cd "$PROJ"
+          xcodegen generate
+          ls -la
+
+      - name: Build unsigned app
+        run: |
+          set -euo pipefail
+          cd build/ipa-proj
+          xcodebuild \
+            -project ShitViewer.xcodeproj \
+            -scheme ShitViewer \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          APP=build/ipa-proj/DerivedData/Build/Products/Release-iphoneos/ShitViewer.app
+          if [ ! -d "$APP" ]; then
+            echo "::error::ShitViewer.app not found at $APP"
+            find build/ipa-proj/DerivedData -maxdepth 4 -name "*.app" || true
+            exit 1
+          fi
+          rm -rf build/Payload ShitViewer-unsigned.ipa
+          mkdir -p build/Payload
+          cp -R "$APP" build/Payload/ShitViewer.app
+          (cd build && zip -r -y ../ShitViewer-unsigned.ipa Payload)
+          echo "--- top-level entries ---"
+          unzip -l ShitViewer-unsigned.ipa | head -40
+          ls -la ShitViewer-unsigned.ipa
+          echo "--- built Info.plist ---"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIcons" "$APP/Info.plist" || true
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ShitViewer-unsigned-ipa
+          path: ShitViewer-unsigned.ipa
+          if-no-files-found: error
