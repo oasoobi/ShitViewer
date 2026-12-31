@@ -1,0 +1,1444 @@
+import Foundation
+import SwiftUI
+import UIKit
+import PencilKit
+import PDFKit
+import Vision
+
+// MARK: - モード
+
+enum WorkspaceMode: String, CaseIterable, Identifiable {
+    case split
+    case overlay
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .split: return "スプリット"
+        case .overlay: return "重ね書き"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .split: return "rectangle.split.2x1"
+        case .overlay: return "square.on.square"
+        }
+    }
+}
+
+enum PaperStyle: String, CaseIterable, Identifiable, Codable {
+    case grid
+    case dots
+    case plain
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .grid: return "方眼"
+        case .dots: return "ドット"
+        case .plain: return "無地"
+        }
+    }
+}
+
+enum PDFDisplayMode: String, CaseIterable, Identifiable, Codable {
+    case continuous
+    case paged
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .continuous: return "連続"
+        case .paged: return "手動"
+        }
+    }
+}
+
+// MARK: - 課題 PDF から抽出した問題項目
+
+struct AssignmentItem: Identifiable, Codable, Equatable {
+    var id: UUID
+    /// PDF のページ番号（0始まり）
+    var pdfPageIndex: Int
+    /// 表示ラベル（例: "例題141", "重要例題147", "練習45"）
+    var label: String
+    /// 教材内検索にそのまま渡す正規化クエリ（例: "例題141"）
+    var searchQuery: String
+    /// PDF に書かれていた教材ヒント（例: "参考書"）
+    var bookHint: String?
+    /// 問題の見出し・単元名（例: "三角方程式の解法: sinθ, cosθ, tan"）
+    var topic: String?
+    var isDone: Bool
+
+    init(
+        id: UUID = UUID(),
+        pdfPageIndex: Int,
+        label: String,
+        searchQuery: String? = nil,
+        bookHint: String? = nil,
+        topic: String? = nil,
+        isDone: Bool = false
+    ) {
+        self.id = id
+        self.pdfPageIndex = max(0, pdfPageIndex)
+        self.label = label
+        self.searchQuery = searchQuery ?? label
+        self.bookHint = bookHint
+        self.topic = topic
+        self.isDone = isDone
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        pdfPageIndex = max(0, try c.decodeIfPresent(Int.self, forKey: .pdfPageIndex) ?? 0)
+        label = try c.decode(String.self, forKey: .label)
+        searchQuery = try c.decodeIfPresent(String.self, forKey: .searchQuery) ?? label
+        bookHint = try c.decodeIfPresent(String.self, forKey: .bookHint)
+        topic = try c.decodeIfPresent(String.self, forKey: .topic)
+        isDone = try c.decodeIfPresent(Bool.self, forKey: .isDone) ?? false
+    }
+
+    /// 種類部分（例: "基本例題", "重要例題", "応用例題", "発展例題", "例題", "練習", "EX"）
+    var kindPart: String {
+        let compact = PDFAssignmentExtractor.normalizeCompact(label)
+        let prefixes = ["重要例題", "基本例題", "応用例題", "発展例題", "演習問題", "例題", "練習", "演習", "EX", "Ex", "ex", "問題", "研究", "重要", "基本"]
+        for p in prefixes where compact.hasPrefix(p) {
+            return p.lowercased() == "ex" ? "EX" : p
+        }
+        return ""
+    }
+
+    /// 番号部分（例: "136"）
+    var numberPart: String {
+        let compact = PDFAssignmentExtractor.normalizeCompact(label)
+        let k = kindPart
+        if !k.isEmpty && compact.hasPrefix(k) {
+            let rest = String(compact.dropFirst(k.count))
+            if !rest.isEmpty { return rest }
+        }
+        return compact.filter(\.isNumber)
+    }
+
+    /// 裸の「例題」ではなく「基本例題 / 重要例題 / 応用例題 / 発展例題」かどうか
+    var isSpecificExample: Bool {
+        switch kindPart {
+        case "基本例題", "重要例題", "応用例題", "発展例題":
+            return true
+        default:
+            return false
+        }
+    }
+}
+
+// MARK: - ノートのメタデータ
+
+struct NoteItem: Identifiable, Codable, Equatable {
+    static let defaultCanvasHeight: CGFloat = 1800
+    static let minimumCanvasHeight: CGFloat = 600
+    static let maximumCanvasHeight: CGFloat = 20000
+    static let heightStep: CGFloat = 600
+
+    var id: UUID
+    var title: String
+    var paperStyle: PaperStyle
+    var canvasHeight: CGFloat
+    var createdAt: Date
+    var updatedAt: Date
+    var sourceURL: String?
+    var hasScreenshot: Bool
+    var pdfFileName: String?
+    var pdfTitle: String?
+    var pdfPageCount: Int
+    var pdfCurrentPage: Int
+    var pdfDisplayMode: PDFDisplayMode
+    var pdfCanonicalWidth: CGFloat?
+    /// メモ用紙として分岐作成したときの戻り先ノート ID
+    var returnNoteID: UUID?
+    /// 課題 PDF から抽出した問題リスト（nil = 未解析）
+    var pdfAssignmentItems: [AssignmentItem]?
+
+    var hasPDF: Bool {
+        pdfFileName != nil && pdfPageCount > 0
+    }
+
+    var isScratchpad: Bool {
+        returnNoteID != nil
+    }
+
+    init(
+        id: UUID = UUID(),
+        title: String,
+        paperStyle: PaperStyle = .grid,
+        canvasHeight: CGFloat = NoteItem.defaultCanvasHeight,
+        createdAt: Date = Date(),
+        updatedAt: Date = Date(),
+        sourceURL: String? = nil,
+        hasScreenshot: Bool = false,
+        pdfFileName: String? = nil,
+        pdfTitle: String? = nil,
+        pdfPageCount: Int = 0,
+        pdfCurrentPage: Int = 0,
+        pdfDisplayMode: PDFDisplayMode = .continuous,
+        pdfCanonicalWidth: CGFloat? = nil,
+        returnNoteID: UUID? = nil,
+        pdfAssignmentItems: [AssignmentItem]? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.paperStyle = paperStyle
+        self.canvasHeight = canvasHeight
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.sourceURL = sourceURL
+        self.hasScreenshot = hasScreenshot
+        self.pdfFileName = pdfFileName
+        self.pdfTitle = pdfTitle
+        self.pdfPageCount = pdfPageCount
+        self.pdfCurrentPage = pdfCurrentPage
+        self.pdfDisplayMode = pdfDisplayMode
+        self.pdfCanonicalWidth = pdfCanonicalWidth
+        self.returnNoteID = returnNoteID
+        self.pdfAssignmentItems = pdfAssignmentItems
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        title = try c.decode(String.self, forKey: .title)
+        paperStyle = try c.decodeIfPresent(PaperStyle.self, forKey: .paperStyle) ?? .grid
+        canvasHeight = try c.decodeIfPresent(CGFloat.self, forKey: .canvasHeight) ?? NoteItem.defaultCanvasHeight
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+        sourceURL = try c.decodeIfPresent(String.self, forKey: .sourceURL)
+        hasScreenshot = try c.decodeIfPresent(Bool.self, forKey: .hasScreenshot) ?? false
+        pdfFileName = try c.decodeIfPresent(String.self, forKey: .pdfFileName)
+        pdfTitle = try c.decodeIfPresent(String.self, forKey: .pdfTitle)
+        pdfPageCount = try c.decodeIfPresent(Int.self, forKey: .pdfPageCount) ?? 0
+        pdfCurrentPage = try c.decodeIfPresent(Int.self, forKey: .pdfCurrentPage) ?? 0
+        pdfDisplayMode = try c.decodeIfPresent(PDFDisplayMode.self, forKey: .pdfDisplayMode) ?? .continuous
+        pdfCanonicalWidth = try c.decodeIfPresent(CGFloat.self, forKey: .pdfCanonicalWidth)
+        returnNoteID = try c.decodeIfPresent(UUID.self, forKey: .returnNoteID)
+        pdfAssignmentItems = try c.decodeIfPresent([AssignmentItem].self, forKey: .pdfAssignmentItems)
+    }
+}
+
+// MARK: - ノートストア（保存・読込・選択）
+
+final class NoteStore: ObservableObject {
+    @Published var notes: [NoteItem] = []
+    @Published var selectedNoteID: UUID?
+    @Published private(set) var screenshots: [UUID: UIImage] = [:]
+    @Published private(set) var pdfDocuments: [UUID: PDFDocument] = [:]
+
+    private var splitDrawings: [UUID: PKDrawing] = [:]
+    private var pdfPageDrawings: [String: PKDrawing] = [:]
+    private var overlayDrawings: [UUID: PKDrawing] = [:]
+    private var dirtySplit: Set<UUID> = []
+    private var dirtyPDFPages: Set<String> = []
+    private var dirtyOverlay: Set<UUID> = []
+    private var pendingUpdatedAt: [UUID: Date] = [:]
+    private var dirtyIndex: Bool = false
+    private var saveWorkItem: DispatchWorkItem?
+
+    private let baseDirectory: URL
+    private let lastSelectedKey = "\(AppConfig.storageKeyPrefix).lastSelectedNoteID"
+    private let saveDebounce: TimeInterval = 0.6
+
+    init() {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        baseDirectory = docs.appendingPathComponent(AppConfig.storageFolderName, isDirectory: true)
+        try? FileManager.default.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
+        load()
+    }
+
+    // MARK: 選択中のノート
+
+    var selectedNote: NoteItem? {
+        if let id = selectedNoteID, let found = notes.first(where: { $0.id == id }) {
+            return found
+        }
+        return notes.first
+    }
+
+    var selectedIndex: Int? {
+        guard let note = selectedNote else { return nil }
+        return notes.firstIndex(where: { $0.id == note.id })
+    }
+
+    // MARK: 選択
+
+    func select(_ id: UUID) {
+        guard notes.contains(where: { $0.id == id }) else { return }
+        guard selectedNoteID != id else { return }
+        flush()
+        selectedNoteID = id
+        UserDefaults.standard.set(id.uuidString, forKey: lastSelectedKey)
+    }
+
+    func selectPrevious() {
+        guard let index = selectedIndex, index > 0 else { return }
+        select(notes[index - 1].id)
+    }
+
+    func selectNext() {
+        guard let index = selectedIndex, index < notes.count - 1 else { return }
+        select(notes[index + 1].id)
+    }
+
+    // MARK: ノートの作成・変更・削除
+
+    @discardableResult
+    func addNote(title: String? = nil) -> UUID {
+        flush()
+        let trimmed = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let name = trimmed.isEmpty ? makeUniqueTitle() : trimmed
+        let note = NoteItem(title: name)
+        notes.append(note)
+        splitDrawings[note.id] = PKDrawing()
+        overlayDrawings[note.id] = PKDrawing()
+        selectedNoteID = note.id
+        UserDefaults.standard.set(note.id.uuidString, forKey: lastSelectedKey)
+        dirtyIndex = true
+        saveIndexNow()
+        return note.id
+    }
+
+    /// 元のノート（PDFなど）に紐付いた専用メモ用紙を開く（既存があれば再利用、なければ新規作成）
+    @discardableResult
+    func openOrCreateScratchpad(for sourceID: UUID, paperStyle: PaperStyle = .grid) -> UUID {
+        flush()
+        if let existing = notes.first(where: { $0.returnNoteID == sourceID }) {
+            selectedNoteID = existing.id
+            UserDefaults.standard.set(existing.id.uuidString, forKey: lastSelectedKey)
+            return existing.id
+        }
+        let sourceTitle = notes.first(where: { $0.id == sourceID })?.title ?? "ノート"
+        let scratch = NoteItem(
+            title: "メモ: \(sourceTitle)",
+            paperStyle: paperStyle,
+            returnNoteID: sourceID
+        )
+        notes.append(scratch)
+        splitDrawings[scratch.id] = PKDrawing()
+        overlayDrawings[scratch.id] = PKDrawing()
+        selectedNoteID = scratch.id
+        UserDefaults.standard.set(scratch.id.uuidString, forKey: lastSelectedKey)
+        dirtyIndex = true
+        saveIndexNow()
+        return scratch.id
+    }
+
+    func noteTitle(for id: UUID) -> String? {
+        notes.first(where: { $0.id == id })?.title
+    }
+
+    func rename(_ id: UUID, to title: String) {
+        guard let index = notes.firstIndex(where: { $0.id == id }) else { return }
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        notes[index].title = trimmed
+        notes[index].updatedAt = Date()
+        dirtyIndex = true
+        saveIndexNow()
+    }
+
+    func deleteNote(_ id: UUID) {
+        guard let index = notes.firstIndex(where: { $0.id == id }) else { return }
+        // 他のノートの未保存の書き込みを先に書き出してから削除する
+        flush()
+
+        notes.remove(at: index)
+        splitDrawings[id] = nil
+        overlayDrawings[id] = nil
+        screenshots[id] = nil
+        pdfDocuments[id] = nil
+        pendingUpdatedAt[id] = nil
+        dirtySplit.remove(id)
+        dirtyOverlay.remove(id)
+        let prefix = "\(id.uuidString)-p"
+        pdfPageDrawings = pdfPageDrawings.filter { !$0.key.hasPrefix(prefix) }
+        dirtyPDFPages = dirtyPDFPages.filter { !$0.hasPrefix(prefix) }
+
+        let fileManager = FileManager.default
+        try? fileManager.removeItem(at: splitURL(id))
+        try? fileManager.removeItem(at: overlayURL(id))
+        try? fileManager.removeItem(at: screenshotURL(id))
+        try? fileManager.removeItem(at: pdfURL(id))
+        if let files = try? fileManager.contentsOfDirectory(at: baseDirectory, includingPropertiesForKeys: nil) {
+            let pagePrefix = "\(id.uuidString)-pdf-p"
+            for f in files where f.lastPathComponent.hasPrefix(pagePrefix) {
+                try? fileManager.removeItem(at: f)
+            }
+        }
+
+        if notes.isEmpty {
+            let fresh = NoteItem(title: "ノート 1")
+            notes = [fresh]
+            splitDrawings[fresh.id] = PKDrawing()
+            overlayDrawings[fresh.id] = PKDrawing()
+            selectedNoteID = fresh.id
+        } else if selectedNoteID == id {
+            let newIndex = min(index, notes.count - 1)
+            selectedNoteID = notes[newIndex].id
+        }
+        if let selected = selectedNoteID {
+            UserDefaults.standard.set(selected.uuidString, forKey: lastSelectedKey)
+        }
+        dirtyIndex = true
+        saveIndexNow()
+    }
+
+    func setPaperStyle(_ style: PaperStyle, for id: UUID) {
+        guard let index = notes.firstIndex(where: { $0.id == id }) else { return }
+        guard notes[index].paperStyle != style else { return }
+        notes[index].paperStyle = style
+        notes[index].updatedAt = Date()
+        dirtyIndex = true
+        scheduleSave()
+    }
+
+    func addCanvasHeight(for id: UUID) {
+        guard let index = notes.firstIndex(where: { $0.id == id }) else { return }
+        let next = min(notes[index].canvasHeight + NoteItem.heightStep, NoteItem.maximumCanvasHeight)
+        guard next != notes[index].canvasHeight else { return }
+        notes[index].canvasHeight = next
+        notes[index].updatedAt = Date()
+        dirtyIndex = true
+        scheduleSave()
+    }
+
+    func updateSourceURL(_ urlString: String, for id: UUID?) {
+        guard let id = id, let index = notes.firstIndex(where: { $0.id == id }) else { return }
+        guard notes[index].sourceURL != urlString else { return }
+        notes[index].sourceURL = urlString
+        dirtyIndex = true
+        scheduleSave()
+    }
+
+    // MARK: 書き込み（PKDrawing）
+
+    func splitDrawing(for id: UUID) -> PKDrawing {
+        if let drawing = splitDrawings[id] { return drawing }
+        let loaded = loadDrawing(at: splitURL(id)) ?? PKDrawing()
+        splitDrawings[id] = loaded
+        return loaded
+    }
+
+    func overlayDrawing(for id: UUID) -> PKDrawing {
+        if let drawing = overlayDrawings[id] { return drawing }
+        let loaded = loadDrawing(at: overlayURL(id)) ?? PKDrawing()
+        overlayDrawings[id] = loaded
+        return loaded
+    }
+
+    func setSplitDrawing(_ drawing: PKDrawing, for id: UUID) {
+        guard notes.contains(where: { $0.id == id }) else { return }
+        splitDrawings[id] = drawing
+        dirtySplit.insert(id)
+        pendingUpdatedAt[id] = Date()
+        dirtyIndex = true
+        scheduleSave()
+    }
+
+    func setOverlayDrawing(_ drawing: PKDrawing, for id: UUID) {
+        guard notes.contains(where: { $0.id == id }) else { return }
+        overlayDrawings[id] = drawing
+        dirtyOverlay.insert(id)
+        pendingUpdatedAt[id] = Date()
+        dirtyIndex = true
+        scheduleSave()
+    }
+
+    func resetSplitDrawing(for id: UUID) {
+        splitDrawings[id] = PKDrawing()
+        dirtySplit.insert(id)
+        pendingUpdatedAt[id] = Date()
+        dirtyIndex = true
+        scheduleSave()
+    }
+
+    func resetOverlayDrawing(for id: UUID) {
+        overlayDrawings[id] = PKDrawing()
+        dirtyOverlay.insert(id)
+        pendingUpdatedAt[id] = Date()
+        dirtyIndex = true
+        scheduleSave()
+    }
+
+    // MARK: PDF（連続 / 手動ページ切替 & ページ別書き込み）
+
+    private func pdfPageKey(_ id: UUID, page: Int) -> String {
+        "\(id.uuidString)-p\(page)"
+    }
+
+    func pdfPageDrawing(for id: UUID, page: Int) -> PKDrawing {
+        let key = pdfPageKey(id, page: page)
+        if let cached = pdfPageDrawings[key] { return cached }
+        let loaded = loadDrawing(at: pdfPageDrawingURL(id, page: page)) ?? PKDrawing()
+        pdfPageDrawings[key] = loaded
+        return loaded
+    }
+
+    func setPDFPageDrawing(_ drawing: PKDrawing, for id: UUID, page: Int) {
+        guard notes.contains(where: { $0.id == id }) else { return }
+        let key = pdfPageKey(id, page: page)
+        pdfPageDrawings[key] = drawing
+        dirtyPDFPages.insert(key)
+        pendingUpdatedAt[id] = Date()
+        dirtyIndex = true
+        scheduleSave()
+    }
+
+    func resetPDFPageDrawing(for id: UUID, page: Int) {
+        let key = pdfPageKey(id, page: page)
+        pdfPageDrawings[key] = PKDrawing()
+        dirtyPDFPages.insert(key)
+        pendingUpdatedAt[id] = Date()
+        dirtyIndex = true
+        scheduleSave()
+    }
+
+    func activeNoteDrawing(for note: NoteItem) -> PKDrawing {
+        if note.hasPDF && note.pdfDisplayMode == .paged {
+            return pdfPageDrawing(for: note.id, page: note.pdfCurrentPage)
+        }
+        return splitDrawing(for: note.id)
+    }
+
+    func setActiveNoteDrawing(_ drawing: PKDrawing, for note: NoteItem) {
+        if note.hasPDF && note.pdfDisplayMode == .paged {
+            setPDFPageDrawing(drawing, for: note.id, page: note.pdfCurrentPage)
+        } else {
+            setSplitDrawing(drawing, for: note.id)
+        }
+    }
+
+    func attachPDF(from pickedURL: URL, for id: UUID) -> String? {
+        guard let index = notes.firstIndex(where: { $0.id == id }) else {
+            return "ノートが見つかりません"
+        }
+        let secured = pickedURL.startAccessingSecurityScopedResource()
+        defer {
+            if secured { pickedURL.stopAccessingSecurityScopedResource() }
+        }
+
+        let dest = pdfURL(id)
+        let fm = FileManager.default
+        do {
+            if fm.fileExists(atPath: dest.path) {
+                try fm.removeItem(at: dest)
+            }
+            try fm.copyItem(at: pickedURL, to: dest)
+        } catch {
+            return "PDF のコピーに失敗しました: \(error.localizedDescription)"
+        }
+
+        guard let doc = PDFDocument(url: dest), doc.pageCount > 0 else {
+            try? fm.removeItem(at: dest)
+            return "この PDF を読み込めませんでした（パスワード保護や破損ファイルは未対応）"
+        }
+
+        flush()
+        // 別の PDF に差し替えたときは古いページ別書き込みキャッシュをクリア
+        let prefix = "\(id.uuidString)-p"
+        pdfPageDrawings = pdfPageDrawings.filter { !$0.key.hasPrefix(prefix) }
+        dirtyPDFPages = dirtyPDFPages.filter { !$0.hasPrefix(prefix) }
+        if let files = try? fm.contentsOfDirectory(at: baseDirectory, includingPropertiesForKeys: nil) {
+            let pagePrefix = "\(id.uuidString)-pdf-p"
+            for f in files where f.lastPathComponent.hasPrefix(pagePrefix) {
+                try? fm.removeItem(at: f)
+            }
+        }
+
+        pdfDocuments[id] = doc
+        notes[index].pdfFileName = dest.lastPathComponent
+        notes[index].pdfTitle = pickedURL.lastPathComponent
+        notes[index].pdfPageCount = doc.pageCount
+        notes[index].pdfCurrentPage = 0
+        notes[index].pdfAssignmentItems = nil
+        notes[index].updatedAt = Date()
+        dirtyIndex = true
+        saveIndexNow()
+        return nil
+    }
+
+    func removePDF(for id: UUID) {
+        guard let index = notes.firstIndex(where: { $0.id == id }) else { return }
+        flush()
+        let fm = FileManager.default
+        try? fm.removeItem(at: pdfURL(id))
+        if let files = try? fm.contentsOfDirectory(at: baseDirectory, includingPropertiesForKeys: nil) {
+            let pagePrefix = "\(id.uuidString)-pdf-p"
+            for f in files where f.lastPathComponent.hasPrefix(pagePrefix) {
+                try? fm.removeItem(at: f)
+            }
+        }
+        let prefix = "\(id.uuidString)-p"
+        pdfPageDrawings = pdfPageDrawings.filter { !$0.key.hasPrefix(prefix) }
+        dirtyPDFPages = dirtyPDFPages.filter { !$0.hasPrefix(prefix) }
+        pdfDocuments[id] = nil
+        notes[index].pdfFileName = nil
+        notes[index].pdfTitle = nil
+        notes[index].pdfPageCount = 0
+        notes[index].pdfCurrentPage = 0
+        notes[index].pdfCanonicalWidth = nil
+        notes[index].pdfAssignmentItems = nil
+        notes[index].updatedAt = Date()
+        dirtyIndex = true
+        saveIndexNow()
+    }
+
+    func pdfFileURL(for id: UUID) -> URL? {
+        guard let note = notes.first(where: { $0.id == id }), note.hasPDF else { return nil }
+        let url = pdfURL(id)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    func setAssignmentItems(_ items: [AssignmentItem], for id: UUID) {
+        guard let index = notes.firstIndex(where: { $0.id == id }) else { return }
+        notes[index].pdfAssignmentItems = items
+        notes[index].updatedAt = Date()
+        dirtyIndex = true
+        saveIndexNow()
+    }
+
+    func toggleAssignmentDone(_ itemID: UUID, for id: UUID) {
+        guard let nIdx = notes.firstIndex(where: { $0.id == id }),
+              var items = notes[nIdx].pdfAssignmentItems,
+              let iIdx = items.firstIndex(where: { $0.id == itemID }) else { return }
+        items[iIdx].isDone.toggle()
+        notes[nIdx].pdfAssignmentItems = items
+        notes[nIdx].updatedAt = Date()
+        dirtyIndex = true
+        saveIndexNow()
+    }
+
+    func addAssignmentItem(_ item: AssignmentItem, for id: UUID) {
+        guard let nIdx = notes.firstIndex(where: { $0.id == id }) else { return }
+        var items = notes[nIdx].pdfAssignmentItems ?? []
+        items.append(item)
+        items.sort {
+            if $0.pdfPageIndex != $1.pdfPageIndex { return $0.pdfPageIndex < $1.pdfPageIndex }
+            return $0.label.localizedStandardCompare($1.label) == .orderedAscending
+        }
+        notes[nIdx].pdfAssignmentItems = items
+        notes[nIdx].updatedAt = Date()
+        dirtyIndex = true
+        saveIndexNow()
+    }
+
+    func deleteAssignmentItem(_ itemID: UUID, for id: UUID) {
+        guard let nIdx = notes.firstIndex(where: { $0.id == id }),
+              var items = notes[nIdx].pdfAssignmentItems else { return }
+        items.removeAll { $0.id == itemID }
+        notes[nIdx].pdfAssignmentItems = items
+        notes[nIdx].updatedAt = Date()
+        dirtyIndex = true
+        saveIndexNow()
+    }
+
+    func setPDFCanonicalWidth(_ width: CGFloat, for id: UUID) {
+        guard width > 100 else { return }
+        guard let index = notes.firstIndex(where: { $0.id == id }) else { return }
+        if let existing = notes[index].pdfCanonicalWidth, existing > 100 { return }
+        notes[index].pdfCanonicalWidth = width
+        dirtyIndex = true
+        saveIndexNow()
+    }
+
+    func setPDFDisplayMode(_ mode: PDFDisplayMode, for id: UUID) {
+        guard let index = notes.firstIndex(where: { $0.id == id }) else { return }
+        guard notes[index].pdfDisplayMode != mode else { return }
+        flush()
+        notes[index].pdfDisplayMode = mode
+        notes[index].updatedAt = Date()
+        dirtyIndex = true
+        saveIndexNow()
+    }
+
+    func setPDFPage(_ pageIndex: Int, for id: UUID) {
+        guard let index = notes.firstIndex(where: { $0.id == id }) else { return }
+        let count = notes[index].pdfPageCount
+        guard count > 0 else { return }
+        let clamped = max(0, min(pageIndex, count - 1))
+        guard notes[index].pdfCurrentPage != clamped else { return }
+        flush()
+        notes[index].pdfCurrentPage = clamped
+        notes[index].updatedAt = Date()
+        dirtyIndex = true
+        saveIndexNow()
+    }
+
+    func prevPDFPage(for id: UUID) {
+        guard let note = notes.first(where: { $0.id == id }) else { return }
+        setPDFPage(note.pdfCurrentPage - 1, for: id)
+    }
+
+    func nextPDFPage(for id: UUID) {
+        guard let note = notes.first(where: { $0.id == id }) else { return }
+        setPDFPage(note.pdfCurrentPage + 1, for: id)
+    }
+
+    // MARK: PDF 書き出し（元の PDF ベクター保持 + 手書き合成、ダーク時も白紙×黒インクで出力）
+
+    func exportPDF(for note: NoteItem, canvasWidth: CGFloat) -> URL? {
+        flush()
+        let baseWidth = max((note.hasPDF ? (note.pdfCanonicalWidth ?? canvasWidth) : canvasWidth), 240)
+        let safeName = note.title
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: ":", with: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let fileName = safeName.isEmpty ? AppConfig.storageKeyPrefix : safeName
+        let outURL = FileManager.default.temporaryDirectory.appendingPathComponent("\(fileName).pdf")
+        try? FileManager.default.removeItem(at: outURL)
+
+        let data: Data
+        if note.hasPDF, let doc = pdfDocuments[note.id] ?? PDFDocument(url: pdfURL(note.id)), doc.pageCount > 0 {
+            data = renderAnnotatedPDF(doc: doc, note: note, baseWidth: baseWidth)
+        } else {
+            data = renderPlainNotePDF(note: note, baseWidth: baseWidth)
+        }
+
+        do {
+            try data.write(to: outURL, options: .atomic)
+            return outURL
+        } catch {
+            return nil
+        }
+    }
+
+    private func renderAnnotatedPDF(doc: PDFDocument, note: NoteItem, baseWidth: CGFloat) -> Data {
+        let hPad: CGFloat = 10
+        let vPad: CGFloat = 10
+        let gap: CGFloat = 14
+        let availW = max(baseWidth - hPad * 2, 40)
+
+        let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 595, height: 842))
+        return renderer.pdfData { ctx in
+            var continuousY: CGFloat = vPad
+            for idx in 0..<doc.pageCount {
+                guard let page = doc.page(at: idx) else { continue }
+                let crop = page.bounds(for: .cropBox)
+                let swapped = !page.rotation.isMultiple(of: 180)
+                let pageSize = swapped
+                    ? CGSize(width: crop.height, height: crop.width)
+                    : crop.size
+                guard pageSize.width.isFinite, pageSize.height.isFinite,
+                      pageSize.width > 0, pageSize.height > 0 else { continue }
+
+                let pageBounds = CGRect(origin: .zero, size: pageSize)
+                ctx.beginPage(withBounds: pageBounds, pageInfo: [:])
+                let cg = ctx.cgContext
+                cg.setFillColor(UIColor.white.cgColor)
+                cg.fill(pageBounds)
+
+                cg.saveGState()
+                cg.translateBy(x: 0, y: pageSize.height)
+                cg.scaleBy(x: 1, y: -1)
+                page.draw(with: .cropBox, to: cg)
+                cg.restoreGState()
+
+                let drawH = availW * (pageSize.height / pageSize.width)
+                let baseRect: CGRect
+                let drawing: PKDrawing
+                if note.pdfDisplayMode == .paged {
+                    baseRect = CGRect(x: hPad, y: vPad, width: availW, height: drawH)
+                    drawing = pdfPageDrawing(for: note.id, page: idx)
+                } else {
+                    baseRect = CGRect(x: hPad, y: continuousY, width: availW, height: drawH)
+                    drawing = splitDrawing(for: note.id)
+                    continuousY += drawH + gap
+                }
+
+                if !drawing.strokes.isEmpty {
+                    var inkImage: UIImage?
+                    let lightTraits = UITraitCollection(userInterfaceStyle: .light)
+                    lightTraits.performAsCurrent {
+                        inkImage = drawing.image(from: baseRect, scale: 2.0)
+                    }
+                    inkImage?.draw(in: pageBounds)
+                }
+            }
+        }
+    }
+
+    private func renderPlainNotePDF(note: NoteItem, baseWidth: CGFloat) -> Data {
+        let drawing = splitDrawing(for: note.id)
+        let screenshot = screenshots[note.id]
+        var contentBottom: CGFloat = 0
+        if let img = screenshot, img.size.width > 0, img.size.height > 0 {
+            let padding: CGFloat = 16
+            let availW = max(baseWidth - padding * 2, 40)
+            let scale = min(1, availW / img.size.width)
+            contentBottom = max(contentBottom, padding + img.size.height * scale + 24)
+        }
+        if !drawing.bounds.isNull && !drawing.bounds.isEmpty {
+            contentBottom = max(contentBottom, drawing.bounds.maxY + 48)
+        }
+        let totalHeight = max(contentBottom, baseWidth * 1.414)
+        let pageSize = CGSize(width: baseWidth, height: totalHeight)
+        let pageBounds = CGRect(origin: .zero, size: pageSize)
+
+        let renderer = UIGraphicsPDFRenderer(bounds: pageBounds)
+        return renderer.pdfData { ctx in
+            ctx.beginPage(withBounds: pageBounds, pageInfo: [:])
+            let cg = ctx.cgContext
+            cg.setFillColor(UIColor.white.cgColor)
+            cg.fill(pageBounds)
+
+            if note.paperStyle != .plain {
+                let spacing: CGFloat = 24
+                if note.paperStyle == .dots {
+                    cg.setFillColor(UIColor(red: 0.62, green: 0.72, blue: 0.84, alpha: 1).cgColor)
+                    var y: CGFloat = spacing / 2
+                    while y < totalHeight {
+                        var x: CGFloat = spacing / 2
+                        while x < baseWidth {
+                            cg.fillEllipse(in: CGRect(x: x - 1.1, y: y - 1.1, width: 2.2, height: 2.2))
+                            x += spacing
+                        }
+                        y += spacing
+                    }
+                } else {
+                    cg.setStrokeColor(UIColor(red: 0.76, green: 0.84, blue: 0.92, alpha: 1).cgColor)
+                    cg.setLineWidth(0.7)
+                    var x: CGFloat = 0
+                    while x <= baseWidth {
+                        cg.move(to: CGPoint(x: x, y: 0))
+                        cg.addLine(to: CGPoint(x: x, y: totalHeight))
+                        x += spacing
+                    }
+                    var y: CGFloat = 0
+                    while y <= totalHeight {
+                        cg.move(to: CGPoint(x: 0, y: y))
+                        cg.addLine(to: CGPoint(x: baseWidth, y: y))
+                        y += spacing
+                    }
+                    cg.strokePath()
+                }
+            }
+
+            if let img = screenshot, img.size.width > 0, img.size.height > 0 {
+                let padding: CGFloat = 16
+                let availW = max(baseWidth - padding * 2, 40)
+                let scale = min(1, availW / img.size.width)
+                let w = img.size.width * scale
+                let h = img.size.height * scale
+                img.draw(in: CGRect(x: (baseWidth - w) / 2, y: padding, width: w, height: h))
+            }
+
+            if !drawing.strokes.isEmpty {
+                var inkImage: UIImage?
+                let lightTraits = UITraitCollection(userInterfaceStyle: .light)
+                lightTraits.performAsCurrent {
+                    inkImage = drawing.image(from: pageBounds, scale: 2.0)
+                }
+                inkImage?.draw(in: pageBounds)
+            }
+        }
+    }
+
+    // MARK: スクリーンショット
+
+    func attachScreenshot(_ image: UIImage, for id: UUID) {
+        guard notes.contains(where: { $0.id == id }) else { return }
+        if let data = image.pngData() {
+            try? data.write(to: screenshotURL(id), options: .atomic)
+        }
+        screenshots[id] = image
+        if let index = notes.firstIndex(where: { $0.id == id }) {
+            notes[index].hasScreenshot = true
+            notes[index].updatedAt = Date()
+            dirtyIndex = true
+        }
+        scheduleSave()
+    }
+
+    func removeScreenshot(for id: UUID) {
+        screenshots[id] = nil
+        try? FileManager.default.removeItem(at: screenshotURL(id))
+        if let index = notes.firstIndex(where: { $0.id == id }) {
+            notes[index].hasScreenshot = false
+            notes[index].updatedAt = Date()
+            dirtyIndex = true
+        }
+        scheduleSave()
+    }
+
+    // MARK: 保存
+
+    func flush() {
+        cancelPendingSave()
+        saveNow()
+    }
+
+    private func cancelPendingSave() {
+        saveWorkItem?.cancel()
+        saveWorkItem = nil
+    }
+
+    private func scheduleSave() {
+        saveWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.saveNow()
+        }
+        saveWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + saveDebounce, execute: item)
+    }
+
+    private func saveNow() {
+        saveWorkItem = nil
+        let options: Data.WritingOptions = .atomic
+
+        if !dirtySplit.isEmpty {
+            for id in dirtySplit {
+                if let drawing = splitDrawings[id] {
+                    try? drawing.dataRepresentation().write(to: splitURL(id), options: options)
+                }
+            }
+            dirtySplit.removeAll()
+        }
+        if !dirtyPDFPages.isEmpty {
+            for key in dirtyPDFPages {
+                if let drawing = pdfPageDrawings[key],
+                   let sepRange = key.range(of: "-p", options: .backwards),
+                   let noteID = UUID(uuidString: String(key[..<sepRange.lowerBound])),
+                   let page = Int(String(key[sepRange.upperBound...])) {
+                    try? drawing.dataRepresentation().write(to: pdfPageDrawingURL(noteID, page: page), options: options)
+                }
+            }
+            dirtyPDFPages.removeAll()
+        }
+        if !dirtyOverlay.isEmpty {
+            for id in dirtyOverlay {
+                if let drawing = overlayDrawings[id] {
+                    try? drawing.dataRepresentation().write(to: overlayURL(id), options: options)
+                }
+            }
+            dirtyOverlay.removeAll()
+        }
+        if !pendingUpdatedAt.isEmpty {
+            for (id, date) in pendingUpdatedAt {
+                if let index = notes.firstIndex(where: { $0.id == id }) {
+                    notes[index].updatedAt = date
+                }
+            }
+            pendingUpdatedAt.removeAll()
+            dirtyIndex = true
+        }
+        if dirtyIndex {
+            saveIndexNow()
+        }
+    }
+
+    private func saveIndexNow() {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? encoder.encode(notes) {
+            try? data.write(to: indexURL, options: .atomic)
+        }
+        dirtyIndex = false
+    }
+
+    // MARK: 読込
+
+    private func load() {
+        if let data = try? Data(contentsOf: indexURL),
+           let decoded = try? JSONDecoder().decode([NoteItem].self, from: data),
+           !decoded.isEmpty {
+            notes = decoded
+        } else {
+            let note = NoteItem(title: "ノート 1")
+            notes = [note]
+            dirtyIndex = true
+        }
+
+        if let saved = UserDefaults.standard.string(forKey: lastSelectedKey),
+           let savedID = UUID(uuidString: saved),
+           notes.contains(where: { $0.id == savedID }) {
+            selectedNoteID = savedID
+        } else {
+            selectedNoteID = notes.first?.id
+        }
+
+        for note in notes {
+            splitDrawings[note.id] = loadDrawing(at: splitURL(note.id)) ?? PKDrawing()
+            overlayDrawings[note.id] = loadDrawing(at: overlayURL(note.id)) ?? PKDrawing()
+            if note.hasScreenshot, let image = UIImage(contentsOfFile: screenshotURL(note.id).path) {
+                screenshots[note.id] = image
+            }
+            if note.hasPDF {
+                let url = pdfURL(note.id)
+                if let doc = PDFDocument(url: url), doc.pageCount > 0 {
+                    pdfDocuments[note.id] = doc
+                }
+            }
+        }
+
+        if dirtyIndex {
+            saveIndexNow()
+        }
+    }
+
+    private func loadDrawing(at url: URL) -> PKDrawing? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? PKDrawing(data: data)
+    }
+
+    private func makeUniqueTitle() -> String {
+        var number = notes.count + 1
+        let existing = Set(notes.map { $0.title })
+        while existing.contains("ノート \(number)") {
+            number += 1
+        }
+        return "ノート \(number)"
+    }
+
+    // MARK: パス
+
+    private var indexURL: URL {
+        baseDirectory.appendingPathComponent("index.json")
+    }
+
+    private func splitURL(_ id: UUID) -> URL {
+        baseDirectory.appendingPathComponent("\(id.uuidString)-split.drawing")
+    }
+
+    private func overlayURL(_ id: UUID) -> URL {
+        baseDirectory.appendingPathComponent("\(id.uuidString)-overlay.drawing")
+    }
+
+    private func screenshotURL(_ id: UUID) -> URL {
+        baseDirectory.appendingPathComponent("\(id.uuidString)-screen.png")
+    }
+
+    private func pdfURL(_ id: UUID) -> URL {
+        baseDirectory.appendingPathComponent("\(id.uuidString).pdf")
+    }
+
+    private func pdfPageDrawingURL(_ id: UUID, page: Int) -> URL {
+        baseDirectory.appendingPathComponent("\(id.uuidString)-pdf-p\(page).drawing")
+    }
+}
+
+// MARK: - 課題 PDF 問題番号エクストラクター（PDFKit テキスト + Vision OCR フォールバック）
+
+struct PDFAssignmentExtractReport: Sendable {
+    var items: [AssignmentItem]
+    var pageCount: Int
+    var ocrPages: Int
+    var debugLog: String
+}
+
+enum PDFAssignmentExtractor {
+    private static let kindPattern = "重要例題|基本例題|応用例題|発展例題|例題|練習|演習問題|演習|研究|重要|基本|EX|Ex|ex|問題"
+    private static let spacedKindPattern = "重\\s*要\\s*例\\s*題|基\\s*本\\s*例\\s*題|応\\s*用\\s*例\\s*題|発\\s*展\\s*例\\s*題|例\\s*題|練\\s*習|演\\s*習\\s*問\\s*題|演\\s*習|EX|Ex|ex|問\\s*題"
+
+    static func extractWithReport(
+        from pdfURL: URL,
+        existing: [AssignmentItem],
+        onProgress: @escaping @MainActor @Sendable (Int, Int) -> Void
+    ) async -> PDFAssignmentExtractReport {
+        // 既存の完了状態を（ページ + 種類 + 番号）と（種類 + 番号）で厳密に引き継ぐ
+        // 例: 基本例題136 と 例題136 / 重要例題136 / 練習136 は別物として扱う
+        let doneByPageAndQuery: Set<String> = Set(
+            existing.filter(\.isDone).map { "\($0.pdfPageIndex)::\(normalizeCompact($0.searchQuery))" }
+        )
+        let doneByQuery: Set<String> = Set(
+            existing.filter(\.isDone).map { normalizeCompact($0.searchQuery) }
+        )
+        let fallbackExisting = existing
+
+        return await Task.detached(priority: .userInitiated) {
+            guard let doc = PDFDocument(url: pdfURL), doc.pageCount > 0 else {
+                return PDFAssignmentExtractReport(
+                    items: fallbackExisting,
+                    pageCount: 0,
+                    ocrPages: 0,
+                    debugLog: "PDFDocument を開けませんでした: \(pdfURL.lastPathComponent)"
+                )
+            }
+            let total = doc.pageCount
+            var results: [AssignmentItem] = []
+            var seen: Set<String> = []
+            var ocrPages = 0
+            var logLines: [String] = ["PDF: \(pdfURL.lastPathComponent) / 全\(total)ページ"]
+
+            for pageIndex in 0..<total {
+                if Task.isCancelled { break }
+                await MainActor.run {
+                    onProgress(pageIndex + 1, total)
+                }
+                guard let page = doc.page(at: pageIndex) else {
+                    logLines.append("P\(pageIndex + 1): page nil")
+                    continue
+                }
+
+                let pdfText = page.string ?? ""
+                var pageItems = parsePageText(pdfText, pageIndex: pageIndex)
+                let pdfChars = pdfText.filter { !$0.isWhitespace }.count
+                var ocrChars = 0
+                var ocrSample = ""
+
+                // PDFKit テキストで問題番号が 1件も取れなかったページ（画像PDF・ヘッダーだけ文字・文字化け・3段組ズレ）は
+                // 必ず Vision OCR（回転/CropBox 対応・高解像度）でも解析する
+                if pageItems.isEmpty || pdfChars < 40 {
+                    ocrPages += 1
+                    let ocrResult = recognizeTextOnPage(page)
+                    ocrChars = ocrResult.joined.filter { !$0.isWhitespace }.count
+                    ocrSample = String(ocrResult.joined.prefix(180)).replacingOccurrences(of: "\n", with: " / ")
+
+                    // 1) 観測文字列1つずつ（3段組で左右の列が混ざらない）
+                    var ocrItems = parseLines(ocrResult.observations, pageIndex: pageIndex)
+                    // 2) 行結合したテキスト（角括弧が2つの観測ボックスに分かれた場合も拾う）
+                    if ocrItems.isEmpty {
+                        ocrItems = parsePageText(ocrResult.joined, pageIndex: pageIndex)
+                    } else {
+                        for it in parsePageText(ocrResult.joined, pageIndex: pageIndex) {
+                            let k = normalizeCompact(it.searchQuery)
+                            if !ocrItems.contains(where: { normalizeCompact($0.searchQuery) == k }) {
+                                ocrItems.append(it)
+                            }
+                        }
+                    }
+
+                    for it in ocrItems {
+                        pageItems.append(it)
+                    }
+                }
+
+                // 同一ページ内で「基本例題136」と裸の「例題136」が両方ある場合は詳細側（基本例題136）へ統合
+                // （「基本例題136」と「重要例題136」や「練習136」は別物のまま残す）
+                pageItems = mergePageItems(pageItems)
+
+                let pdfSample = String(pdfText.prefix(120)).replacingOccurrences(of: "\n", with: " / ")
+                let bounds = page.bounds(for: .cropBox)
+                logLines.append(
+                    "P\(pageIndex + 1) [\(Int(bounds.width))x\(Int(bounds.height)) rot:\(page.rotation)] " +
+                    "pdf:\(pdfChars)字 ocr:\(ocrChars)字 -> \(pageItems.count)件" +
+                    (pageItems.isEmpty ? "" : " \(pageItems.map(\.label).joined(separator: ","))")
+                )
+                if !pdfSample.isEmpty && pageIndex < 2 {
+                    logLines.append("  pdf抜粋: \(pdfSample)")
+                }
+                if !ocrSample.isEmpty && pageIndex < 2 {
+                    logLines.append("  ocr抜粋: \(ocrSample)")
+                }
+
+                for var item in pageItems {
+                    let key = "\(item.pdfPageIndex)::\(normalizeCompact(item.searchQuery))"
+                    guard !seen.contains(key) else { continue }
+                    seen.insert(key)
+                    if doneByPageAndQuery.contains(key) || doneByQuery.contains(normalizeCompact(item.searchQuery)) {
+                        item.isDone = true
+                    }
+                    results.append(item)
+                }
+            }
+
+            return PDFAssignmentExtractReport(
+                items: results,
+                pageCount: total,
+                ocrPages: ocrPages,
+                debugLog: logLines.joined(separator: "\n")
+            )
+        }.value
+    }
+
+    static func extract(
+        from pdfURL: URL,
+        existing: [AssignmentItem],
+        onProgress: @escaping @MainActor @Sendable (Int, Int) -> Void
+    ) async -> [AssignmentItem] {
+        await extractWithReport(from: pdfURL, existing: existing, onProgress: onProgress).items
+    }
+
+    /// 1ページのテキストから `[例題141]` や単独 `基本例題 141` を抽出
+    static func parsePageText(_ rawText: String, pageIndex: Int) -> [AssignmentItem] {
+        let normalized = normalizeHalfWidth(rawText)
+        let rawLines = normalized
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        return parseLines(rawLines, pageIndex: pageIndex)
+    }
+
+    private static func parseLines(_ rawLines: [String], pageIndex: Int) -> [AssignmentItem] {
+        let lines = rawLines.map { normalizeHalfWidth($0).trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+
+        var items: [AssignmentItem] = []
+        var pageSeen: Set<String> = []
+
+        func appendItem(label: String, query: String, bookHint: String?, topic: String?) {
+            let cleanLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanQuery = normalizeCompact(query)
+            guard !cleanLabel.isEmpty, !cleanQuery.isEmpty else { return }
+            guard !pageSeen.contains(cleanQuery) else { return }
+            pageSeen.insert(cleanQuery)
+            items.append(
+                AssignmentItem(
+                    pdfPageIndex: pageIndex,
+                    label: cleanLabel,
+                    searchQuery: cleanQuery,
+                    bookHint: bookHint?.isEmpty == true ? nil : bookHint,
+                    topic: topic?.isEmpty == true ? nil : topic,
+                    isDone: false
+                )
+            )
+        }
+
+        let bracketRegex = try? NSRegularExpression(pattern: "[\\[【〔《]([^\\[\\]【〔〕《》]{2,100})[\\]】〕》]")
+        let refRegex = try? NSRegularExpression(pattern: "(\(spacedKindPattern))\\s*([0-9]{1,4})((?:\\s*[,、・]\\s*[0-9]{1,4})*)")
+        let standaloneRegex = try? NSRegularExpression(pattern: "(\(spacedKindPattern))\\s*([0-9]{1,4})")
+
+        for (lineIdx, line) in lines.enumerated() {
+            var foundBracketOnLine = false
+            let nsLine = line as NSString
+            let fullRange = NSRange(location: 0, length: nsLine.length)
+
+            // 1) 角括弧内の教材＋問題番号（最優先）: 例 `三角方程式の解法 [例題141]`
+            if let bRegex = bracketRegex {
+                let bMatches = bRegex.matches(in: line, range: fullRange)
+                for m in bMatches {
+                    guard m.numberOfRanges >= 2 else { continue }
+                    let inner = nsLine.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    let nsInner = inner as NSString
+                    let innerRange = NSRange(location: 0, length: nsInner.length)
+                    guard let rRegex = refRegex else { continue }
+                    let rMatches = rRegex.matches(in: inner, range: innerRange)
+                    guard !rMatches.isEmpty else { continue }
+
+                    foundBracketOnLine = true
+                    let beforeBracket = nsLine.substring(to: m.range.location).trimmingCharacters(in: .whitespacesAndNewlines)
+                    let topic = cleanTopic(beforeBracket.isEmpty ? previousHeading(in: lines, before: lineIdx) : beforeBracket)
+
+                    let firstMatchLoc = rMatches[0].range.location
+                    let rawHint = nsInner.substring(to: firstMatchLoc).trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "・:：,，/")))
+                    let bookHint = rawHint.isEmpty ? nil : rawHint
+
+                    for rm in rMatches {
+                        guard rm.numberOfRanges >= 3 else { continue }
+                        let rawKind = nsInner.substring(with: rm.range(at: 1))
+                        var kind = canonicalKind(rawKind)
+                        // 裸の「例題」の直前に「基本/重要/応用/発展」がある場合は昇格
+                        if kind == "例題" && rm.range(at: 1).location > 0 {
+                            let prefix = nsInner.substring(to: rm.range(at: 1).location)
+                            kind = promoteExampleKind(bareKind: kind, precedingText: prefix)
+                        }
+                        let firstNum = nsInner.substring(with: rm.range(at: 2))
+                        var numbers = [firstNum]
+                        if rm.numberOfRanges >= 4 {
+                            let tail = nsInner.substring(with: rm.range(at: 3))
+                            if !tail.isEmpty, let numRx = try? NSRegularExpression(pattern: "[0-9]{1,4}") {
+                                let nsTail = tail as NSString
+                                for nm in numRx.matches(in: tail, range: NSRange(location: 0, length: nsTail.length)) {
+                                    numbers.append(nsTail.substring(with: nm.range))
+                                }
+                            }
+                        }
+                        for num in numbers {
+                            let label = "\(kind)\(num)"
+                            appendItem(label: label, query: label, bookHint: bookHint, topic: topic)
+                        }
+                    }
+                }
+            }
+
+            if foundBracketOnLine { continue }
+
+            // 2) 角括弧なしの単独表記（例: `基本例題 141` / `重要例題147` / `例 題 136` / `EX 102`）
+            if let sRegex = standaloneRegex {
+                let sMatches = sRegex.matches(in: line, range: fullRange)
+                guard !sMatches.isEmpty else { continue }
+                let firstLoc = sMatches[0].range.location
+                let beforeMatch = nsLine.substring(to: firstLoc).trimmingCharacters(in: .whitespacesAndNewlines)
+                let afterLast = nsLine.substring(from: sMatches[sMatches.count - 1].range.location + sMatches[sMatches.count - 1].range.length)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let rawTopic: String?
+                if afterLast.count >= 3 && afterLast.count <= 40 && !afterLast.hasPrefix("=") {
+                    rawTopic = afterLast
+                } else if beforeMatch.count >= 3 && beforeMatch.count <= 40 {
+                    rawTopic = beforeMatch
+                } else {
+                    rawTopic = previousHeading(in: lines, before: lineIdx)
+                }
+                let topic = cleanTopic(rawTopic)
+
+                for sm in sMatches {
+                    guard sm.numberOfRanges >= 3 else { continue }
+                    var kind = canonicalKind(nsLine.substring(with: sm.range(at: 1)))
+                    if kind == "例題" && sm.range(at: 1).location > 0 {
+                        let prefix = nsLine.substring(to: sm.range(at: 1).location)
+                        kind = promoteExampleKind(bareKind: kind, precedingText: prefix)
+                    }
+                    let num = nsLine.substring(with: sm.range(at: 2))
+                    let label = "\(kind)\(num)"
+                    appendItem(label: label, query: label, bookHint: nil, topic: topic)
+                }
+            }
+        }
+
+        return items
+    }
+
+    private struct OCRPageResult {
+        var observations: [String]
+        var joined: String
+    }
+
+    private static func recognizeTextOnPage(_ page: PDFPage) -> OCRPageResult {
+        // cropBox と rotation を考慮して正しい向き・高解像度で描画
+        let crop = page.bounds(for: .cropBox)
+        guard crop.width > 10, crop.height > 10 else {
+            return OCRPageResult(observations: [], joined: "")
+        }
+        let rot = ((page.rotation % 360) + 360) % 360
+        let isQuarterTurn = (rot == 90 || rot == 270)
+        let displayW = isQuarterTurn ? crop.height : crop.width
+        let displayH = isQuarterTurn ? crop.width : crop.height
+
+        let maxSide: CGFloat = 2600
+        let scale = min(maxSide / max(displayW, displayH), 4.0)
+        let targetSize = CGSize(
+            width: max(1, round(displayW * scale)),
+            height: max(1, round(displayH * scale))
+        )
+
+        // PDFKit 純正の thumbnail(of:for:) は rotation / cropBox を自動処理する
+        let thumb = page.thumbnail(of: targetSize, for: .cropBox)
+        guard let cgImage = thumb.cgImage else {
+            return OCRPageResult(observations: [], joined: "")
+        }
+
+        var rawObs: [VNRecognizedTextObservation] = []
+        let request = VNRecognizeTextRequest { req, _ in
+            if let observations = req.results as? [VNRecognizedTextObservation] {
+                rawObs = observations
+            }
+        }
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        request.recognitionLanguages = ["ja-JP", "en-US"]
+        if #available(iOS 16.0, *) {
+            request.automaticallyDetectsLanguage = false
+        }
+
+        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+        try? handler.perform([request])
+
+        // 1) 個々の観測文字列（列が混ざらないので横並び3段組の PDF でも超正確）
+        let obsStrings = rawObs.compactMap { $0.topCandidates(1).first?.string }
+
+        // 2) Y 座標 → X 座標で並べて行結合した全文
+        let sorted = rawObs.sorted { a, b in
+            if abs(a.boundingBox.midY - b.boundingBox.midY) > 0.012 {
+                return a.boundingBox.midY > b.boundingBox.midY
+            }
+            return a.boundingBox.minX < b.boundingBox.minX
+        }
+        let sortedStrings = sorted.compactMap { $0.topCandidates(1).first?.string }
+        return OCRPageResult(observations: obsStrings, joined: sortedStrings.joined(separator: "\n"))
+    }
+
+    private static func previousHeading(in lines: [String], before index: Int) -> String? {
+        guard index > 0 else { return nil }
+        for offset in 1...min(2, index) {
+            let candidate = lines[index - offset]
+            if candidate.count >= 2 && candidate.count <= 48 && !candidate.hasPrefix("[") {
+                return candidate
+            }
+        }
+        return nil
+    }
+
+    private static func cleanTopic(_ raw: String?) -> String? {
+        guard let raw = raw else { return nil }
+        let trimmed = raw
+            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "・:：-—|/／")))
+        guard trimmed.count >= 2 else { return nil }
+        if trimmed.count > 44 {
+            return String(trimmed.prefix(44)) + "…"
+        }
+        return trimmed
+    }
+
+    private static func canonicalKind(_ raw: String) -> String {
+        let compact = raw.filter { !$0.isWhitespace }
+        let lower = compact.lowercased()
+        if lower == "ex" { return "EX" }
+        return compact
+    }
+
+    private static func promoteExampleKind(bareKind: String, precedingText: String) -> String {
+        guard bareKind == "例題" else { return bareKind }
+        let compact = precedingText.filter { !$0.isWhitespace }
+        for prefix in ["基本", "重要", "応用", "発展"] where compact.hasSuffix(prefix) {
+            return "\(prefix)例題"
+        }
+        return bareKind
+    }
+
+    /// 同一ページ内で重複を整理しつつ、「基本例題136」と「重要例題136」と「練習136」は別物として保持し、
+    /// 「基本例題136」があるときに裸の「例題136」だけが重複している場合は詳細側へ統合する
+    static func mergePageItems(_ items: [AssignmentItem]) -> [AssignmentItem] {
+        var deduped: [AssignmentItem] = []
+        for item in items {
+            let k = normalizeCompact(item.searchQuery)
+            if let idx = deduped.firstIndex(where: { normalizeCompact($0.searchQuery) == k }) {
+                if deduped[idx].topic == nil, let t = item.topic { deduped[idx].topic = t }
+                if deduped[idx].bookHint == nil, let h = item.bookHint { deduped[idx].bookHint = h }
+            } else {
+                deduped.append(item)
+            }
+        }
+        let specificNums: Set<String> = Set(
+            deduped.filter(\.isSpecificExample).map(\.numberPart).filter { !$0.isEmpty }
+        )
+        return deduped.compactMap { item in
+            if item.kindPart == "例題" && !item.numberPart.isEmpty && specificNums.contains(item.numberPart) {
+                // 詳細側（基本例題/重要例題など）へ topic / bookHint を引き継いで裸の「例題」を落とす
+                if let idx = deduped.firstIndex(where: { $0.isSpecificExample && $0.numberPart == item.numberPart }) {
+                    if deduped[idx].topic == nil, let t = item.topic { deduped[idx].topic = t }
+                    if deduped[idx].bookHint == nil, let h = item.bookHint { deduped[idx].bookHint = h }
+                }
+                return nil
+            }
+            return item
+        }
+    }
+
+    static func normalizeHalfWidth(_ s: String) -> String {
+        var out = ""
+        out.reserveCapacity(s.count)
+        for scalar in s.unicodeScalars {
+            if scalar.value >= 0xFF01 && scalar.value <= 0xFF5E,
+               let mapped = UnicodeScalar(scalar.value - 0xFEE0) {
+                out.unicodeScalars.append(mapped)
+            } else if scalar.value == 0x3000 {
+                out.append(" ")
+            } else {
+                // Vision OCR の稀な簡体字誤認を正規化
+                switch scalar {
+                case "题": out.append("題")
+                case "练": out.append("練")
+                case "习": out.append("習")
+                case "问": out.append("問")
+                case "［": out.append("[")
+                case "］": out.append("]")
+                default: out.unicodeScalars.append(scalar)
+                }
+            }
+        }
+        return out
+    }
+
+    static func normalizeCompact(_ s: String) -> String {
+        normalizeHalfWidth(s).filter { !$0.isWhitespace }
+    }
+}

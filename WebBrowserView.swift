@@ -1,0 +1,2062 @@
+import Foundation
+import SwiftUI
+import UIKit
+import WebKit
+
+// MARK: - User-Agent 設定
+
+enum UserAgentMode: String, CaseIterable, Identifiable {
+    case standard
+    case desktopSafari
+    case iPadSafari
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .standard: return "標準"
+        case .desktopSafari: return "Mac Safari"
+        case .iPadSafari: return "iPad Safari"
+        }
+    }
+
+    var userAgent: String? {
+        switch self {
+        case .standard:
+            return nil
+        case .desktopSafari:
+            return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15"
+        case .iPadSafari:
+            return "Mozilla/5.0 (iPad; CPU OS 17_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Mobile/15E148 Safari/604.1"
+        }
+    }
+}
+
+// MARK: - WebView 用スクリプト
+
+enum WebScripts {
+    static let styleElementID = "svp-focus-css"
+
+    /// Web 教材の DOM 診断に基づく内蔵 CSS（viewer / slide 両対応・本棚には無影響）
+    static let builtInFocusCSS = """
+    /* 共通: 激重ペンレイヤーを無効化 */
+    .likePenViewBox {
+        display: none !important;
+    }
+    .write-info,
+    .write-info_write-area,
+    .write-info_ui-area {
+        pointer-events: none !important;
+    }
+
+    /* 紙面ビューア (viewer.html): ツールバーと浮きパネルを隠し、左右の丸矢印は下バーに統一したため透明化（クリック先は生かす） */
+    #toolbarArea,
+    #navi_panel_body {
+        display: none !important;
+    }
+    html body #BtnBox_LH,
+    html body #BtnBox_RH,
+    html body #BtnBox_LH *,
+    html body #BtnBox_RH * {
+        opacity: 0 !important;
+        visibility: hidden !important;
+        pointer-events: none !important;
+    }
+
+    /* 小問スライドビューア (slide viewer): ネイティブ UI に置き換えたボタンだけ透明化（Hammer.js 用に座標は残す） */
+    body:has(#BtnBox_LL) #BtnBox_LL,
+    body:has(#BtnBox_LL) #BtnBox_LH,
+    body:has(#BtnBox_LL) #BtnBox_RH {
+        opacity: 0 !important;
+        pointer-events: none !important;
+    }
+
+    /* コンテンツボタンの丸アイコン/文字だけ消して、子要素のリンク一覧ポップアップ（#popupContentsLinkList）は右上にくっきり表示 */
+    body:has(#BtnBox_LL) #BtnBox_LT {
+        position: fixed !important;
+        top: 6px !important;
+        right: 8px !important;
+        left: auto !important;
+        width: 0 !important;
+        height: 0 !important;
+        z-index: 999 !important;
+        overflow: visible !important;
+    }
+    body:has(#BtnBox_LL) #contentsUp {
+        background: transparent !important;
+        border: none !important;
+        box-shadow: none !important;
+        width: 0 !important;
+        height: 0 !important;
+        padding: 0 !important;
+        margin: 0 !important;
+        min-width: 0 !important;
+        min-height: 0 !important;
+        overflow: visible !important;
+        pointer-events: none !important;
+    }
+    body:has(#BtnBox_LL) #contentsUp > span {
+        display: none !important;
+    }
+    body:has(#BtnBox_LL) #popupContentsLinkList {
+        display: none !important;
+    }
+
+    /* 上部タイマー帯（#stickyheader）はネイティブ上バーへ引っ越したので隠す */
+    body:has(#BtnBox_LL) #stickyheader {
+        display: none !important;
+    }
+
+    /* グレー背景だけ純白にする（問題画像・拡大縮小 transform・#contentsImgMarginArea は一切触らない！） */
+    html:has(#BtnBox_LL),
+    body:has(#BtnBox_LL),
+    body:has(#BtnBox_LL) #app,
+    body:has(#BtnBox_LL) #wrap,
+    body:has(#BtnBox_LL) #wrapContents {
+        background: #ffffff !important;
+        background-color: #ffffff !important;
+    }
+
+    /* 学習の記録と Web 版の解答ドロワーは完全廃止（指針/答/詳解はネイティブパネルで表示） */
+    body:has(#BtnBox_LL) #ansTabBox {
+        display: none !important;
+    }
+    body:has(#BtnBox_LL) .sideMenuLearningRecord {
+        display: none !important;
+    }
+    """
+
+    /// ダークモード時に紙面・小問ビューアを自然な暗色表示にする CSS（本棚の表紙は反転しない）
+    static let darkModeWebCSS = """
+    html:has(#contents.contentsPanel),
+    body:has(#contents.contentsPanel),
+    body:has(#contents.contentsPanel) #app,
+    body:has(#contents.contentsPanel) #wrap,
+    body:has(#contents.contentsPanel) #wrapContents,
+    body:has(#contents.contentsPanel) #contents,
+    body:has(#contents.contentsPanel) #outer_contents,
+    body:has(#contents.contentsPanel) #pageSet,
+    body:has(#contents.contentsPanel) #wrapper,
+    body:has(#contents.contentsPanel) #question,
+    body:has(#contents.contentsPanel) #quesWrap,
+    body:has(#contents.contentsPanel) #container,
+    body:has(#contents.contentsPanel) #contentsImgMarginArea {
+        background: #141517 !important;
+        background-color: #141517 !important;
+    }
+    body:has(#contents.contentsPanel) img.pageL,
+    body:has(#contents.contentsPanel) img.pageR,
+    body:has(#contents.contentsPanel) #contentsImgArea,
+    body:has(#contents.contentsPanel) .ext1Img img {
+        filter: invert(0.92) hue-rotate(180deg) !important;
+    }
+    body:has(#contents.contentsPanel) #popupContentsLinkList {
+        background: #232730 !important;
+        color: #f2f4f8 !important;
+        border-color: #3a404c !important;
+    }
+    body:has(#contents.contentsPanel) #popupContentsLinkList a,
+    body:has(#contents.contentsPanel) #popupContentsLinkList li {
+        color: #f2f4f8 !important;
+    }
+    """
+
+    /// #contentsUp を一時的に開いて #popupContentsLinkList の項目を読み取り、すぐ閉じる
+    static let readSlideContentsJS = """
+    const readItems = () => {
+        const list = document.querySelectorAll('#popupContentsLinkList ul li a, #popupContentsLinkList li');
+        const out = [];
+        const seen = new Set();
+        for (const el of list) {
+            const a = el.tagName === 'A' ? el : el.querySelector('a');
+            const node = a || el;
+            const title = (node.textContent || '').replace(/\\s+/g, ' ').trim();
+            if (!title || seen.has(title)) continue;
+            seen.add(title);
+            const href = (a && a.getAttribute('href')) ? a.getAttribute('href').trim() : '';
+            out.push({ idx: out.length, title: title, url: href });
+        }
+        return out;
+    };
+    const btn = document.querySelector('#contentsUp');
+    const wasOpen = !!document.querySelector('#popupContentsLinkList');
+    if (!wasOpen) {
+        if (!btn) { return { error: 'コンテンツ一覧が見つかりません' }; }
+        btn.click();
+        for (let i = 0; i < 10; i++) {
+            await new Promise(r => setTimeout(r, 30));
+            if (document.querySelector('#popupContentsLinkList ul li')) break;
+        }
+    }
+    const items = readItems();
+    if (!wasOpen && document.querySelector('#popupContentsLinkList') && btn) {
+        btn.click();
+    }
+    return { items: items };
+    """
+
+    /// href が無い項目だけ、#popupContentsLinkList を一瞬開いて該当項目をクリックする
+    static let clickSlideContentItemJS = """
+    const btn = document.querySelector('#contentsUp');
+    const wasOpen = !!document.querySelector('#popupContentsLinkList');
+    if (!wasOpen && btn) {
+        btn.click();
+        for (let i = 0; i < 10; i++) {
+            await new Promise(r => setTimeout(r, 30));
+            if (document.querySelector('#popupContentsLinkList ul li')) break;
+        }
+    }
+    const links = Array.from(document.querySelectorAll('#popupContentsLinkList ul li a'));
+    const target = links[targetIdx];
+    if (target) {
+        target.click();
+        return true;
+    }
+    if (!wasOpen && document.querySelector('#popupContentsLinkList') && btn) {
+        btn.click();
+    }
+    return false;
+    """
+
+    /// #ansTabBox 内の <img alt="指針|答|詳解"> を base64 PNG として取り出す
+    static let extractSlideTabImageJS = """
+    const box = document.getElementById('ansTabBox');
+    if (!box) { return { error: '解答データが見つかりません' }; }
+    const imgs = box.querySelectorAll('img[data-name^="tabImg"], img');
+    let target = null;
+    for (const img of imgs) {
+        const alt = (img.getAttribute('alt') || '').trim();
+        if (alt === targetLabel && img.src) {
+            target = img;
+            break;
+        }
+    }
+    if (!target) { return { error: targetLabel + ' の画像が見つかりません' }; }
+    if (!target.complete || target.naturalWidth === 0) {
+        await new Promise(resolve => {
+            target.addEventListener('load', resolve, { once: true });
+            target.addEventListener('error', resolve, { once: true });
+            setTimeout(resolve, 2500);
+        });
+    }
+    try {
+        const c = document.createElement('canvas');
+        c.width = target.naturalWidth;
+        c.height = target.naturalHeight;
+        if (c.width > 0 && c.height > 0) {
+            c.getContext('2d').drawImage(target, 0, 0);
+            return { dataURL: c.toDataURL('image/png') };
+        }
+    } catch (e) {}
+    try {
+        const res = await fetch(target.src, { credentials: 'include' });
+        const blob = await res.blob();
+        const dataURL = await new Promise((resolve, reject) => {
+            const fr = new FileReader();
+            fr.onload = () => resolve(fr.result);
+            fr.onerror = reject;
+            fr.readAsDataURL(blob);
+        });
+        return { dataURL };
+    } catch (e) {
+        return { error: String(e) };
+    }
+    """
+
+    static let readSlideStatus = """
+    (function() {
+        var clock = document.getElementById('clock');
+        var timerText = clock ? (clock.textContent || '').trim() : '';
+        var audio = document.querySelector('#stickyheader .timeBox .audio');
+        var isPaused = audio ? audio.classList.contains('play') : false;
+        var hasContents = !!document.getElementById('contentsUp');
+        var availableTabs = [];
+        var ansBox = document.getElementById('ansTabBox');
+        var box = document.getElementById('BtnBox_LL');
+        if (box) {
+            var lis = box.querySelectorAll('li[data-text], li.btnBlue');
+            for (var i = 0; i < lis.length; i++) {
+                var dt = (lis[i].getAttribute('data-text') || '').trim();
+                if (dt) {
+                    availableTabs.push(dt);
+                } else {
+                    var img = lis[i].querySelector('img[alt]');
+                    var alt = img ? (img.getAttribute('alt') || '').trim() : '';
+                    if (alt) { availableTabs.push(alt); }
+                }
+            }
+        }
+        if (availableTabs.length === 0 && ansBox) {
+            var tImgs = ansBox.querySelectorAll('img[data-name^="tabImg"]');
+            for (var j = 0; j < tImgs.length; j++) {
+                var ta = (tImgs[j].getAttribute('alt') || '').trim();
+                if (ta) { availableTabs.push(ta); }
+            }
+        }
+        return JSON.stringify({
+            timerText: timerText,
+            isPaused: isPaused,
+            hasContents: hasContents,
+            availableTabs: availableTabs
+        });
+    })()
+    """
+
+    static let toggleSlideTimer = """
+    (function() {
+        var btn = document.querySelector('#stickyheader .timeBox .audio')
+               || document.querySelector('#stickyheader .timeBox li > div')
+               || document.querySelector('#stickyheader .timeBox');
+        if (!btn) { return 'not_found'; }
+        btn.click();
+        return 'ok';
+    })()
+    """
+
+    static let clickSlideContents = """
+    (function() {
+        var btn = document.getElementById('contentsUp');
+        if (!btn) { return 'not_found'; }
+        btn.click();
+        return 'ok';
+    })()
+    """
+
+    static let readTOCEntries = """
+    (function() {
+        var root = document.getElementById('indexList');
+        if (!root) { return '[]'; }
+        var items = [];
+        var h4Idx = 0;
+        var liIdx = 0;
+        var chapters = root.children;
+        for (var i = 0; i < chapters.length; i++) {
+            var ch = chapters[i];
+            var h3 = ch.querySelector(':scope > h3');
+            if (h3) {
+                var ct = (h3.textContent || '').trim();
+                if (ct) {
+                    items.push({ kind: 'chapter', title: ct, page: '', tag: '', idx: -1 });
+                }
+            }
+            var kids = ch.children;
+            for (var j = 0; j < kids.length; j++) {
+                var el = kids[j];
+                if (el.tagName === 'H4') {
+                    var pageEl = el.lastElementChild;
+                    var pageTxt = pageEl && pageEl !== el.firstElementChild ? (pageEl.textContent || '').trim() : '';
+                    var titleTxt = el.firstElementChild ? (el.firstElementChild.textContent || '').trim() : (el.textContent || '').trim();
+                    items.push({ kind: 'section', title: titleTxt, page: pageTxt, tag: 'h4', idx: h4Idx });
+                    h4Idx++;
+                } else if (el.tagName === 'UL') {
+                    var subLis = el.querySelectorAll(':scope > li');
+                    for (var k = 0; k < subLis.length; k++) {
+                        var sub = subLis[k];
+                        var sp = sub.lastElementChild;
+                        var spTxt = sp && sp !== sub.firstElementChild ? (sp.textContent || '').trim() : '';
+                        var stTxt = sub.firstElementChild ? (sub.firstElementChild.textContent || '').trim() : (sub.textContent || '').trim();
+                        items.push({ kind: 'item', title: stTxt, page: spTxt, tag: 'subli', idx: liIdx });
+                        liIdx++;
+                    }
+                }
+            }
+        }
+        return JSON.stringify(items);
+    })()
+    """
+
+    static func clickTOCEntry(tag: String, idx: Int) -> String {
+        let query = (tag == "h4") ? "#indexList > li > h4" : "#indexList > li > ul > li"
+        return """
+        (function() {
+            var els = document.querySelectorAll('\(query)');
+            var el = els[\(idx)];
+            if (!el) { return 'not_found'; }
+            el.click();
+            return 'ok';
+        })()
+        """
+    }
+
+    /// 構造化問題 DBを最優先で検索し、無い教材だけ text search JSON にフォールバック
+    static let searchProblemJSONJS = """
+    const params = new URLSearchParams(window.location.search);
+    const sub = params.get('sub') || '';
+    const id = params.get('id') || '';
+    if (!sub || !id) {
+        return { error: '教材IDを取得できませんでした（本を開いてからお試しください）' };
+    }
+    const norm = s => String(s || '')
+        .replace(/[！-～]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
+        .replace(/　/g, ' ')
+        .replace(/\\s+/g, '');
+    const q = norm(rawQuery);
+    if (!q) { return { hits: [] }; }
+    const cacheKey = sub + '/' + id;
+    if (!window.__svpQuesCache) { window.__svpQuesCache = {}; }
+    if (!window.__svpSearchCache) { window.__svpSearchCache = {}; }
+
+    // 1) 構造化問題 DB（AppConfig.structuredSearchJSONPaths）を試す
+    let qData = window.__svpQuesCache[cacheKey];
+    if (qData === undefined) {
+        qData = null;
+        const qTemplates = Array.isArray(structuredPaths) ? structuredPaths : [];
+        const qUrls = qTemplates.map(t => String(t).replace('{sub}', encodeURIComponent(sub)).replace('{id}', encodeURIComponent(id)));
+        for (const url of qUrls) {
+            try {
+                const res = await fetch(url, { credentials: 'include' });
+                if (res.ok) {
+                    qData = await res.json();
+                    break;
+                }
+            } catch (e) {}
+        }
+        window.__svpQuesCache[cacheKey] = qData;
+    }
+
+    if (qData && qData.nodes) {
+        const nodeLabelMap = {};
+        if (Array.isArray(qData.chapters)) {
+            for (const ch of qData.chapters) {
+                const chName = (ch && ch.name) ? String(ch.name) : '';
+                if (Array.isArray(ch && ch.nodes)) {
+                    for (const pair of ch.nodes) {
+                        if (Array.isArray(pair) && pair.length >= 2) {
+                            const nLabel = String(pair[0] || '');
+                            const nId = String(pair[1] || '');
+                            nodeLabelMap[nId] = chName ? (chName + ' / ' + nLabel) : nLabel;
+                        }
+                    }
+                }
+            }
+        }
+        const hits = [];
+        for (const [nodeId, pages] of Object.entries(qData.nodes)) {
+            if (!pages || typeof pages !== 'object') continue;
+            const section = nodeLabelMap[nodeId] || '';
+            for (const [pageId, pg] of Object.entries(pages)) {
+                if (!pg || typeof pg !== 'object') continue;
+                const parents = (pg.questions && Array.isArray(pg.questions.parents))
+                    ? pg.questions.parents.map(x => String(x || '')).filter(Boolean)
+                    : [];
+                const title = parents[0] || '';
+                const allLabels = parents.join(' ');
+                const hay = norm(title + ' ' + allLabels);
+                const pos = hay.indexOf(q);
+                if (pos === -1) continue;
+                const nTitle = norm(title);
+                const isExactEnd = nTitle.endsWith(q) || nTitle === q;
+                const before = pos > 0 ? hay[pos - 1] : ' ';
+                const after = pos + q.length < hay.length ? hay[pos + q.length] : ' ';
+                const digitExact = !(/[0-9]/.test(q) && (/[0-9]/.test(before) || /[0-9]/.test(after)));
+                const rawPage = pg.page || pg.page_no || pg.pageNum || pg.textbook_page || pg.textbookPage || pg.p || '';
+                const pnum = parseInt(String(rawPage), 10);
+                const validPage = (!isNaN(pnum) && pnum > 0) ? pnum : 0;
+                const slideURL = slideViewerPath ? (window.location.origin + slideViewerPath + '?id=' + encodeURIComponent(id) + '&sub=' + encodeURIComponent(sub) + '#page=' + encodeURIComponent(pageId)) : '';
+                hits.push({
+                    title: title || pageId,
+                    pageNum: validPage,
+                    pageLabel: validPage > 0 ? ('P' + validPage) : '小問',
+                    slideURL: slideURL,
+                    snippet: section,
+                    score: (nTitle === q ? 0 : (isExactEnd && digitExact ? 1 : (digitExact ? 2 : 3))),
+                    order: validPage || 99999
+                });
+            }
+        }
+        hits.sort((a, b) => {
+            if (a.score !== b.score) return a.score - b.score;
+            if (a.order !== b.order) return a.order - b.order;
+            return a.title.localeCompare(b.title, 'ja');
+        });
+        if (hits.length > 0) {
+            return { hits: hits.slice(0, 40), totalFound: hits.length, source: 'ques' };
+        }
+        // 問題DBはあったが0件のときだけ、念のため text search JSON も続けて確認する
+    }
+
+    // 2) フォールバック: 全文テキスト検索 JSON（AppConfig.textSearchJSONPaths）
+    let data = window.__svpSearchCache[cacheKey];
+    if (data === undefined) {
+        data = null;
+        const tTemplates = Array.isArray(textPaths) ? textPaths : [];
+        const candidates = tTemplates.map(t => String(t).replace('{sub}', encodeURIComponent(sub)).replace('{id}', encodeURIComponent(id)));
+        for (const url of candidates) {
+            try {
+                const res = await fetch(url, { credentials: 'include' });
+                if (res.ok) {
+                    data = await res.json();
+                    break;
+                }
+            } catch (e) {}
+        }
+        window.__svpSearchCache[cacheKey] = data;
+    }
+    if (!data || !data.search_list) {
+        if (qData && qData.nodes) {
+            return { hits: [], totalFound: 0, source: 'ques' };
+        }
+        return { error: 'この教材の検索データを読み込めませんでした' };
+    }
+    const list = data.search_list;
+    const keys = Object.keys(list).sort((a, b) => (parseInt(a, 10) || 0) - (parseInt(b, 10) || 0));
+    const hits = [];
+    for (const k of keys) {
+        const raw = (list[k] && list[k].search) ? String(list[k].search) : '';
+        if (!raw) continue;
+        const nRaw = norm(raw);
+        const pos = nRaw.indexOf(q);
+        if (pos === -1) continue;
+        const before = pos > 0 ? nRaw[pos - 1] : ' ';
+        const after = pos + q.length < nRaw.length ? nRaw[pos + q.length] : ' ';
+        const exact = !(/[0-9]/.test(q) && (/[0-9]/.test(before) || /[0-9]/.test(after)));
+        const snipStart = Math.max(0, pos - 12);
+        const snip = nRaw.slice(snipStart, pos + q.length + 26);
+        const pnum = parseInt(k, 10);
+        if (!isNaN(pnum) && pnum > 0) {
+            hits.push({
+                title: (snipStart > 0 ? '…' : '') + snip,
+                pageNum: pnum,
+                pageLabel: 'P' + pnum,
+                slideURL: '',
+                snippet: '',
+                exact: exact
+            });
+        }
+    }
+    hits.sort((a, b) => {
+        if (a.exact !== b.exact) return a.exact ? -1 : 1;
+        return a.pageNum - b.pageNum;
+    });
+    return { hits: hits.slice(0, 40), totalFound: hits.length, source: 'search' };
+    """
+
+    static func jumpToPage(pageNumber: Int) -> String {
+        return """
+        (function() {
+            var input = document.querySelector('#pageNumJump input');
+            if (input) {
+                var wasReadonly = input.hasAttribute('readonly');
+                if (wasReadonly) { input.removeAttribute('readonly'); }
+                var setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
+                if (setter && setter.set) {
+                    setter.set.call(input, '\(pageNumber)');
+                } else {
+                    input.value = '\(pageNumber)';
+                }
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+                input.dispatchEvent(new KeyboardEvent('keyup', {
+                    key: 'Enter',
+                    code: 'Enter',
+                    keyCode: 13,
+                    which: 13,
+                    bubbles: true,
+                    cancelable: true
+                }));
+                if (wasReadonly) { input.setAttribute('readonly', ''); }
+                return 'ok';
+            }
+            // フォールバック: URL ハッシュで再読み込み
+            var base = window.location.href.split('#')[0];
+            window.location.href = base + '#page=\(pageNumber)';
+            window.location.reload();
+            return 'reloaded';
+        })()
+        """
+    }
+
+    static var clickTableOfContents: String {
+        return """
+        (function() {
+            var selectors = [
+                '#toolbarArea img[alt="目次"]',
+                '#toolbarArea img[title="目次"]',
+                'img[alt="目次"]',
+                'img[title="目次"]',
+                '[aria-label="目次"]'
+            ];
+            var found = null;
+            for (var s = 0; s < selectors.length; s++) {
+                var el = document.querySelector(selectors[s]);
+                if (el) {
+                    found = el.closest('li') || el;
+                    break;
+                }
+            }
+            if (!found) { return 'not_found'; }
+            \(tapElementWithHammer("found"))
+            return 'ok';
+        })()
+        """
+    }
+
+    static func tapElementWithHammer(_ targetVar: String) -> String {
+        return """
+        var rect = \(targetVar).getBoundingClientRect();
+        var cx = Math.max(1, rect.left + rect.width / 2);
+        var cy = Math.max(1, rect.top + rect.height / 2);
+        if (typeof window.PointerEvent === 'function') {
+            var baseOpts = {
+                bubbles: true, cancelable: true, composed: true, view: window,
+                pointerId: 1, pointerType: 'touch', isPrimary: true,
+                button: 0, clientX: cx, clientY: cy, screenX: cx, screenY: cy,
+                width: 1, height: 1
+            };
+            \(targetVar).dispatchEvent(new PointerEvent('pointerdown', Object.assign({}, baseOpts, { buttons: 1, pressure: 0.5 })));
+            \(targetVar).dispatchEvent(new PointerEvent('pointerup', Object.assign({}, baseOpts, { buttons: 0, pressure: 0 })));
+        } else {
+            \(targetVar).click();
+        }
+        """
+    }
+
+    static func clickSlideControl(label: String) -> String {
+        let lit = jsStringLiteral(label)
+        return """
+        (function() {
+            var targetLabel = \(lit);
+            var box = document.getElementById('BtnBox_LL');
+            if (!box) { return 'no_box'; }
+
+            // Hammer.js (v-hammer:tap) は <li class="btnBlue" data-text="..."> に付いている
+            var target = null;
+            var lis = box.querySelectorAll('li[data-text], li.btnBlue');
+            for (var i = 0; i < lis.length; i++) {
+                var dt = (lis[i].getAttribute('data-text') || '').trim();
+                if (dt === targetLabel || (lis[i].textContent || '').trim().indexOf(targetLabel) !== -1) {
+                    target = lis[i];
+                    break;
+                }
+            }
+            if (!target) {
+                var imgs = box.querySelectorAll('img');
+                for (var j = 0; j < imgs.length; j++) {
+                    var alt = (imgs[j].getAttribute('alt') || imgs[j].getAttribute('title') || '').trim();
+                    if (alt === targetLabel) {
+                        target = imgs[j].closest('li') || imgs[j];
+                        break;
+                    }
+                }
+            }
+            if (!target) { return 'not_found'; }
+
+            // Hammer.js は .click() では反応せず PointerEvent (pointerdown -> pointerup) で tap 判定する
+            var rect = target.getBoundingClientRect();
+            var cx = Math.max(1, rect.left + rect.width / 2);
+            var cy = Math.max(1, rect.top + rect.height / 2);
+            if (typeof window.PointerEvent === 'function') {
+                var downOpts = {
+                    bubbles: true,
+                    cancelable: true,
+                    composed: true,
+                    view: window,
+                    pointerId: 1,
+                    pointerType: 'touch',
+                    isPrimary: true,
+                    button: 0,
+                    buttons: 1,
+                    clientX: cx,
+                    clientY: cy,
+                    screenX: cx,
+                    screenY: cy,
+                    width: 1,
+                    height: 1,
+                    pressure: 0.5
+                };
+                var upOpts = {
+                    bubbles: true,
+                    cancelable: true,
+                    composed: true,
+                    view: window,
+                    pointerId: 1,
+                    pointerType: 'touch',
+                    isPrimary: true,
+                    button: 0,
+                    buttons: 0,
+                    clientX: cx,
+                    clientY: cy,
+                    screenX: cx,
+                    screenY: cy,
+                    width: 1,
+                    height: 1,
+                    pressure: 0
+                };
+                target.dispatchEvent(new PointerEvent('pointerdown', downOpts));
+                target.dispatchEvent(new PointerEvent('pointerup', upOpts));
+            } else {
+                target.click();
+            }
+            return 'ok';
+        })()
+        """
+    }
+
+    static func clickSlideNav(isNext: Bool) -> String {
+        let viewerID = isNext ? "nextP2" : "prevP"
+        let boxID = isNext ? "BtnBox_RH" : "BtnBox_LH"
+        return """
+        (function() {
+            // slide viewer は <li id="prevP" class="slideview"><a onClick></a></li>
+            // viewer.html は <li id="prevP" onPointerup>（中に <a> が無い）
+            var li = document.getElementById('\(viewerID)');
+            if (li) {
+                var a = li.querySelector('a');
+                if (a) {
+                    a.click();
+                } else {
+                    \(tapElementWithHammer("li"))
+                }
+                return 'ok';
+            }
+            var box = document.getElementById('\(boxID)');
+            if (!box) { return 'no_box'; }
+            var target = box.querySelector('a, img, button') || box;
+            target.click();
+            return 'ok';
+        })()
+        """
+    }
+
+    static var closeSlideDrawer: String {
+        return """
+    (function() {
+        var box = document.getElementById('BtnBox_LL');
+        if (box) {
+            var active = box.querySelector('li.btnBlue.active');
+            if (active) {
+                \(tapElementWithHammer("active"))
+                return 'ok';
+            }
+        }
+        var ans = document.getElementById('ansTabBox');
+        if (!ans) { return 'no_box'; }
+        var toggle = ans.querySelector('label.zoomBtn') || ans.querySelector('img.downup');
+        if (toggle) {
+            toggle.click();
+            return 'ok';
+        }
+        return 'no_toggle';
+    })()
+    """
+    }
+
+    /// Swift の文字列を JavaScript の文字列リテラルにする（JSON エンコード）
+    static func jsStringLiteral(_ value: String) -> String {
+        let encoder = JSONEncoder()
+        if let data = try? encoder.encode(value), let string = String(data: data, encoding: .utf8) {
+            return string
+        }
+        return "\"\""
+    }
+
+    static func focusCSSUserScript(css: String) -> String {
+        let literal = jsStringLiteral(css)
+        return """
+        (function() {
+            var ID = '\(styleElementID)';
+            function apply() {
+                var el = document.getElementById(ID);
+                if (!el) {
+                    el = document.createElement('style');
+                    el.id = ID;
+                    (document.head || document.documentElement).appendChild(el);
+                }
+                el.textContent = \(literal);
+            }
+            apply();
+            if (document.readyState === 'loading') {
+                document.addEventListener('DOMContentLoaded', apply);
+                window.addEventListener('load', apply);
+            }
+        })();
+        """
+    }
+
+    static func applyFocusCSS(css: String) -> String {
+        let literal = jsStringLiteral(css)
+        return """
+        (function() {
+            var el = document.getElementById('\(styleElementID)');
+            if (!el) {
+                el = document.createElement('style');
+                el.id = '\(styleElementID)';
+                (document.head || document.documentElement).appendChild(el);
+            }
+            el.textContent = \(literal);
+        })();
+        """
+    }
+
+    static let removeFocusCSS = """
+    (function() {
+        var el = document.getElementById('\(styleElementID)');
+        if (el && el.parentNode) { el.parentNode.removeChild(el); }
+    })();
+    """
+
+    static let domDiagnostics = #"""
+    (function() {
+        function describe(el) {
+            var s = el.tagName.toLowerCase();
+            if (el.id) { s += '#' + el.id; }
+            var cls = '';
+            if (typeof el.className === 'string') { cls = el.className; }
+            cls = cls.replace(/\s+/g, ' ').trim();
+            if (cls) { s += '.' + cls.split(' ').join('.'); }
+            return s;
+        }
+        var out = [];
+        out.push('URL: ' + location.href);
+        out.push('TITLE: ' + document.title);
+        out.push('READY: ' + document.readyState);
+        out.push('VIEWPORT: ' + window.innerWidth + 'x' + window.innerHeight + ' DPR=' + window.devicePixelRatio);
+        if (document.body) { out.push('BODY: ' + describe(document.body)); }
+        var selectors = 'header, nav, aside, footer, main, section, article, button, a, input, iframe, video, canvas, img, svg, div, span, p, h1, h2, h3';
+        var els = document.querySelectorAll(selectors);
+        var limit = 160;
+        var shown = 0;
+        for (var i = 0; i < els.length && shown < limit; i++) {
+            var el = els[i];
+            var rect = el.getBoundingClientRect();
+            if (rect.width < 20 || rect.height < 12) { continue; }
+            if (rect.bottom < -2000 || rect.top > window.innerHeight + 4000) { continue; }
+            var style = window.getComputedStyle(el);
+            if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity) === 0) { continue; }
+            var text = (el.innerText || el.getAttribute('aria-label') || el.getAttribute('alt') || el.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
+            if (text.length > 36) { text = text.slice(0, 36) + '…'; }
+            var extra = '';
+            if (style.position !== 'static') { extra += ' ' + style.position; }
+            if (style.zIndex && style.zIndex !== 'auto') { extra += ' z=' + style.zIndex; }
+            if (style.backgroundColor && style.backgroundColor !== 'rgba(0, 0, 0, 0)') { extra += ' bg=' + style.backgroundColor; }
+            out.push('[' + Math.round(rect.left) + ',' + Math.round(rect.top) + ' ' + Math.round(rect.width) + 'x' + Math.round(rect.height) + extra + '] ' + describe(el) + (text ? ' :: "' + text + '"' : ''));
+            shown++;
+        }
+        out.push('--- matched ' + els.length + ' elements, showing ' + shown + ' ---');
+        return out.join('\n');
+    })()
+    """#
+}
+
+// MARK: - スライド教材コンテンツリンク
+
+struct SlideContentLink: Identifiable, Equatable {
+    let id = UUID()
+    let idx: Int
+    let title: String
+    let url: String
+}
+
+// MARK: - 目次エントリ
+
+struct TOCEntry: Identifiable, Equatable {
+    let id = UUID()
+    let kind: String      // "chapter" | "section" | "item"
+    let title: String
+    let page: String
+    let tag: String       // "h4" | "subli" | ""
+    let idx: Int
+}
+
+// MARK: - 問題番号検索ヒット
+
+struct ProblemSearchHit: Identifiable, Equatable {
+    let id = UUID()
+    let title: String
+    let pageNum: Int
+    let pageLabel: String
+    let slideURL: String
+    let snippet: String
+}
+
+// MARK: - セッション Cookie 永続化（期限なしセッション Cookie を明示的に保存・復元）
+
+private enum StudyCookieVault {
+    private static let storageKey = "\(AppConfig.storageKeyPrefix).savedCookies.v1"
+
+    private static func isTargetDomain(_ domain: String) -> Bool {
+        let d = domain.lowercased()
+        return AppConfig.cookieDomains.contains { !$0.isEmpty && d.contains($0.lowercased()) }
+    }
+
+    static func save(from store: WKHTTPCookieStore) {
+        store.getAllCookies { cookies in
+            let now = Date()
+            var items: [[String: Any]] = []
+            for cookie in cookies where isTargetDomain(cookie.domain) {
+                if let exp = cookie.expiresDate, exp < now { continue }
+                var dict: [String: Any] = [
+                    "name": cookie.name,
+                    "value": cookie.value,
+                    "domain": cookie.domain,
+                    "path": cookie.path,
+                    "secure": cookie.isSecure,
+                    "httpOnly": cookie.isHTTPOnly
+                ]
+                if let exp = cookie.expiresDate {
+                    dict["expires"] = exp.timeIntervalSince1970
+                }
+                if let sameSite = cookie.sameSitePolicy?.rawValue {
+                    dict["sameSite"] = sameSite
+                }
+                items.append(dict)
+            }
+            UserDefaults.standard.set(items, forKey: storageKey)
+        }
+    }
+
+    static func restore(into store: WKHTTPCookieStore, completion: @escaping () -> Void) {
+        guard let items = UserDefaults.standard.array(forKey: storageKey) as? [[String: Any]], !items.isEmpty else {
+            completion()
+            return
+        }
+        let now = Date()
+        let fallbackExpiry = now.addingTimeInterval(60 * 60 * 24 * 30)
+        let group = DispatchGroup()
+        for item in items {
+            guard let name = item["name"] as? String,
+                  let value = item["value"] as? String,
+                  let domain = item["domain"] as? String,
+                  let path = item["path"] as? String else { continue }
+            var props: [HTTPCookiePropertyKey: Any] = [
+                .name: name,
+                .value: value,
+                .domain: domain,
+                .path: path
+            ]
+            if let expTs = item["expires"] as? TimeInterval {
+                let exp = Date(timeIntervalSince1970: expTs)
+                if exp < now { continue }
+                props[.expires] = exp
+            } else {
+                // 期限なしセッション Cookie は 30 日期限を付けて WKWebView 再起動後も残す
+                props[.expires] = fallbackExpiry
+            }
+            if (item["secure"] as? Bool) == true {
+                props[.secure] = "TRUE"
+            }
+            if let rawSameSite = item["sameSite"] as? String {
+                props[.sameSitePolicy] = rawSameSite
+            }
+            if let cookie = HTTPCookie(properties: props) {
+                group.enter()
+                store.setCookie(cookie) {
+                    group.leave()
+                }
+            }
+        }
+        group.notify(queue: .main) {
+            completion()
+        }
+    }
+}
+
+// MARK: - 最終学習ページ永続化（再起動時に元々やっていた問題・ページをそのまま開く）
+
+private enum StudySessionStore {
+    private static let lastURLKey = "\(AppConfig.storageKeyPrefix).lastStudyURL.v1"
+
+    static func isResumableStudyURL(_ urlString: String) -> Bool {
+        guard let url = URL(string: urlString),
+              let host = url.host?.lowercased(),
+              AppConfig.sessionHostKeywords.contains(where: { !$0.isEmpty && host.contains($0.lowercased()) }) else { return false }
+        let path = url.path.lowercased()
+        return AppConfig.studyPagePathKeywords.contains { !$0.isEmpty && path.contains($0.lowercased()) }
+    }
+
+    static func saveLastStudyURL(_ urlString: String) {
+        guard isResumableStudyURL(urlString) else { return }
+        UserDefaults.standard.set(urlString, forKey: lastURLKey)
+    }
+
+    static func loadLastStudyURL() -> URL? {
+        guard let raw = UserDefaults.standard.string(forKey: lastURLKey),
+              isResumableStudyURL(raw),
+              let url = URL(string: raw) else { return nil }
+        return url
+    }
+}
+
+// MARK: - WebViewModel
+
+final class WebViewModel: ObservableObject {
+    static let homeURLString = AppConfig.homeURLString
+
+    @Published var canGoBack = false
+    @Published var canGoForward = false
+    @Published var isLoading = false
+    @Published var currentURLString = WebViewModel.homeURLString
+    @Published var pageTitle = ""
+    @Published var lastErrorMessage: String?
+    @Published var isBookViewer = false
+    @Published var isSlideViewer = false
+    @Published var activeSlideTab: String? = nil
+    @Published var availableSlideTabs: Set<String> = []
+    @Published var nativeAnswerImage: UIImage? = nil
+    @Published var nativeAnswerError: String? = nil
+    @Published var isLoadingAnswer: Bool = false
+    @Published var slideTimerText: String = ""
+    @Published var isSlideTimerPaused: Bool = false
+    @Published var hasSlideContents: Bool = false
+    @Published var slideContentsLinks: [SlideContentLink] = []
+    @Published var showSlideContentsMenu: Bool = false
+    @Published var isLoadingSlideContents: Bool = false
+    @Published var slideContentsError: String? = nil
+    @Published var tocEntries: [TOCEntry] = []
+    @Published var showTOCSheet: Bool = false
+    @Published var searchHits: [ProblemSearchHit] = []
+    @Published var searchStatusMessage: String? = nil
+    @Published var isSearchingProblem: Bool = false
+
+    private var answerImageCache: [String: UIImage] = [:]
+    private var lastSlideURLForCache: String = ""
+
+    weak var webView: WKWebView?
+    weak var activeWebView: WKWebView?
+    @Published var hasPopup = false
+    var onClosePopup: (() -> Void)?
+    private var statusTimer: Timer?
+
+    private var currentView: WKWebView? {
+        activeWebView ?? webView
+    }
+
+    func startSlideStatusPolling() {
+        stopSlideStatusPolling()
+        refreshSlideStatus()
+        statusTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            self?.refreshSlideStatus()
+        }
+    }
+
+    func stopSlideStatusPolling() {
+        statusTimer?.invalidate()
+        statusTimer = nil
+    }
+
+    func refreshSlideStatus() {
+        guard isSlideViewer, let webView = currentView else { return }
+        if let urlStr = webView.url?.absoluteString {
+            StudySessionStore.saveLastStudyURL(urlStr)
+        }
+        webView.evaluateJavaScript(WebScripts.readSlideStatus) { [weak self] result, _ in
+            guard let self = self,
+                  let json = result as? String,
+                  let data = json.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+            DispatchQueue.main.async {
+                if let t = obj["timerText"] as? String, self.slideTimerText != t {
+                    self.slideTimerText = t
+                }
+                if let p = obj["isPaused"] as? Bool, self.isSlideTimerPaused != p {
+                    self.isSlideTimerPaused = p
+                }
+                if let c = obj["hasContents"] as? Bool, self.hasSlideContents != c {
+                    self.hasSlideContents = c
+                }
+                if let tabs = obj["availableTabs"] as? [String] {
+                    let nextSet = Set(tabs)
+                    if self.availableSlideTabs != nextSet {
+                        self.availableSlideTabs = nextSet
+                    }
+                }
+            }
+        }
+    }
+
+    func toggleSlideTimer() {
+        currentView?.evaluateJavaScript(WebScripts.toggleSlideTimer) { [weak self] _, _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                self?.refreshSlideStatus()
+            }
+        }
+    }
+
+    func clickSlideContents() {
+        openSlideContentsMenu()
+    }
+
+    func openSlideContentsMenu() {
+        guard let webView = currentView else { return }
+        slideContentsError = nil
+        isLoadingSlideContents = true
+        showSlideContentsMenu = true
+        webView.callAsyncJavaScript(
+            WebScripts.readSlideContentsJS,
+            arguments: [:],
+            in: nil,
+            in: .page
+        ) { [weak self] result in
+            guard let self = self else { return }
+            DispatchQueue.main.async {
+                self.isLoadingSlideContents = false
+                switch result {
+                case .success(let value):
+                    guard let dict = value as? [String: Any] else {
+                        self.slideContentsError = "一覧を読み取れませんでした"
+                        return
+                    }
+                    if let err = dict["error"] as? String {
+                        self.slideContentsError = err
+                        self.slideContentsLinks = []
+                        return
+                    }
+                    let raw = (dict["items"] as? [[String: Any]]) ?? []
+                    let parsed: [SlideContentLink] = raw.compactMap { d in
+                        guard let title = d["title"] as? String, !title.isEmpty else { return nil }
+                        let idx = (d["idx"] as? Int) ?? 0
+                        let url = (d["url"] as? String) ?? ""
+                        return SlideContentLink(idx: idx, title: title, url: url)
+                    }
+                    self.slideContentsLinks = parsed
+                    if parsed.isEmpty {
+                        self.slideContentsError = "項目がありません"
+                    }
+                case .failure(let error):
+                    self.slideContentsError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func selectSlideContentLink(_ item: SlideContentLink) {
+        showSlideContentsMenu = false
+        guard let webView = currentView else { return }
+        if !item.url.isEmpty {
+            let absURL: String
+            if let base = webView.url, let resolved = URL(string: item.url, relativeTo: base)?.absoluteURL {
+                absURL = resolved.absoluteString
+            } else {
+                absURL = item.url
+            }
+            let escaped = absURL
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "'", with: "\\'")
+            webView.evaluateJavaScript("window.open('\(escaped)', '_blank');", completionHandler: nil)
+            return
+        }
+        webView.callAsyncJavaScript(
+            WebScripts.clickSlideContentItemJS,
+            arguments: ["targetIdx": item.idx],
+            in: nil,
+            in: .page,
+            completionHandler: nil
+        )
+    }
+
+    func openTableOfContents() {
+        // viewer / slide どちらも裏の #indexList を読んでネイティブシートで表示する
+        guard let main = webView ?? currentView else { return }
+        main.evaluateJavaScript(WebScripts.readTOCEntries) { [weak self] result, _ in
+            guard let self = self,
+                  let json = result as? String,
+                  let data = json.data(using: .utf8),
+                  let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return }
+            let parsed: [TOCEntry] = arr.compactMap { dict in
+                guard let kind = dict["kind"] as? String,
+                      let title = dict["title"] as? String else { return nil }
+                let page = dict["page"] as? String ?? ""
+                let tag = dict["tag"] as? String ?? ""
+                let idx = dict["idx"] as? Int ?? -1
+                return TOCEntry(kind: kind, title: title, page: page, tag: tag, idx: idx)
+            }
+            DispatchQueue.main.async {
+                self.tocEntries = parsed
+                self.showTOCSheet = true
+            }
+        }
+    }
+
+    func selectTOCEntry(_ entry: TOCEntry) {
+        guard entry.idx >= 0, !entry.tag.isEmpty else { return }
+        showTOCSheet = false
+        let js = WebScripts.clickTOCEntry(tag: entry.tag, idx: entry.idx)
+        webView?.evaluateJavaScript(js) { [weak self] _, _ in
+            DispatchQueue.main.async {
+                if self?.hasPopup == true {
+                    self?.closePopup()
+                }
+            }
+        }
+    }
+
+    func searchProblemNumber(_ rawQuery: String, completion: (([ProblemSearchHit], String?) -> Void)? = nil) {
+        let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else {
+            searchHits = []
+            let msg = "番号を入力してください"
+            searchStatusMessage = msg
+            completion?([], msg)
+            return
+        }
+        guard let main = webView ?? currentView else {
+            completion?([], "教材画面を読み込み中です")
+            return
+        }
+        isSearchingProblem = true
+        searchStatusMessage = nil
+        searchHits = []
+
+        main.callAsyncJavaScript(
+            WebScripts.searchProblemJSONJS,
+            arguments: [
+                "rawQuery": query,
+                "structuredPaths": AppConfig.structuredSearchJSONPaths,
+                "textPaths": AppConfig.textSearchJSONPaths,
+                "slideViewerPath": AppConfig.slideViewerPath
+            ],
+            in: nil,
+            in: .page
+        ) { [weak self] result in
+            guard let self = self else { return }
+            DispatchQueue.main.async {
+                self.isSearchingProblem = false
+                switch result {
+                case .success(let value):
+                    guard let obj = value as? [String: Any] else {
+                        let msg = "検索結果を読み取れませんでした"
+                        self.searchStatusMessage = msg
+                        completion?([], msg)
+                        return
+                    }
+                    if let err = obj["error"] as? String {
+                        self.searchStatusMessage = err
+                        completion?([], err)
+                        return
+                    }
+                    let rawHits = (obj["hits"] as? [[String: Any]]) ?? []
+                    let parsed: [ProblemSearchHit] = rawHits.compactMap { d in
+                        let title = (d["title"] as? String) ?? ""
+                        let pageNum = (d["pageNum"] as? Int) ?? 0
+                        let label = (d["pageLabel"] as? String) ?? (pageNum > 0 ? "P\(pageNum)" : "小問")
+                        let slideURL = (d["slideURL"] as? String) ?? ""
+                        let snippet = (d["snippet"] as? String) ?? ""
+                        guard !title.isEmpty || pageNum > 0 || !slideURL.isEmpty else { return nil }
+                        return ProblemSearchHit(
+                            title: title.isEmpty ? label : title,
+                            pageNum: pageNum,
+                            pageLabel: label,
+                            slideURL: slideURL,
+                            snippet: snippet
+                        )
+                    }
+                    self.searchHits = parsed
+                    let totalFound = (obj["totalFound"] as? Int) ?? parsed.count
+                    var statusMsg: String? = nil
+                    if parsed.isEmpty {
+                        statusMsg = "「\(query)」は見つかりませんでした（番号のみで試すか、例題/練習を変えてみてください）"
+                    } else if totalFound > parsed.count {
+                        statusMsg = "全 \(totalFound) 件中、先頭 \(parsed.count) 件を表示中（例題/練習などを付けると絞れます）"
+                    }
+                    self.searchStatusMessage = statusMsg
+                    completion?(parsed, statusMsg)
+                case .failure(let error):
+                    let msg = "検索エラー: \(error.localizedDescription)"
+                    self.searchStatusMessage = msg
+                    completion?([], msg)
+                }
+            }
+        }
+    }
+
+    func selectSearchHit(_ hit: ProblemSearchHit, preferPaper: Bool = false) {
+        if preferPaper, hit.pageNum > 0 {
+            jumpToPageNumber(hit.pageNum)
+            return
+        }
+        if !hit.slideURL.isEmpty, let url = URL(string: hit.slideURL) {
+            showTOCSheet = false
+            closeSlideDrawer()
+            answerImageCache.removeAll()
+            if hasPopup, let popup = currentView, popup !== webView {
+                popup.load(URLRequest(url: url))
+            } else {
+                let escaped = hit.slideURL.replacingOccurrences(of: "'", with: "\\'")
+                webView?.evaluateJavaScript("window.open('\(escaped)', '_blank');", completionHandler: nil)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                self?.refreshSlideStatus()
+            }
+            return
+        }
+        if hit.pageNum > 0 {
+            jumpToPageNumber(hit.pageNum)
+        }
+    }
+
+    func jumpToPageNumber(_ page: Int) {
+        guard page > 0 else { return }
+        showTOCSheet = false
+        webView?.evaluateJavaScript(WebScripts.jumpToPage(pageNumber: page)) { [weak self] _, _ in
+            DispatchQueue.main.async {
+                if self?.hasPopup == true {
+                    self?.closePopup()
+                }
+            }
+        }
+    }
+
+    deinit {
+        statusTimer?.invalidate()
+    }
+
+    func clickSlideTab(_ label: String) {
+        // 同じタブを再タップしたらネイティブパネルを閉じる
+        if activeSlideTab == label {
+            closeSlideDrawer()
+            return
+        }
+        guard let webView = currentView else { return }
+        let cacheKey = "\(currentURLString)::\(label)"
+        if lastSlideURLForCache != currentURLString {
+            answerImageCache.removeAll()
+            lastSlideURLForCache = currentURLString
+        }
+        activeSlideTab = label
+        nativeAnswerError = nil
+
+        if let cached = answerImageCache[cacheKey] {
+            nativeAnswerImage = cached
+            isLoadingAnswer = false
+            return
+        }
+
+        nativeAnswerImage = nil
+        isLoadingAnswer = true
+        webView.callAsyncJavaScript(
+            WebScripts.extractSlideTabImageJS,
+            arguments: ["targetLabel": label],
+            in: nil,
+            in: .page
+        ) { [weak self] result in
+            guard let self = self else { return }
+            DispatchQueue.main.async {
+                guard self.activeSlideTab == label else { return }
+                self.isLoadingAnswer = false
+                switch result {
+                case .success(let value):
+                    guard let dict = value as? [String: Any] else {
+                        self.nativeAnswerError = "画像を読み取れませんでした"
+                        return
+                    }
+                    if let dataURL = dict["dataURL"] as? String,
+                       let commaIdx = dataURL.firstIndex(of: ",") {
+                        let base64 = String(dataURL[dataURL.index(after: commaIdx)...])
+                        if let data = Data(base64Encoded: base64),
+                           let image = UIImage(data: data) {
+                            self.answerImageCache[cacheKey] = image
+                            self.nativeAnswerImage = image
+                            return
+                        }
+                    }
+                    self.nativeAnswerError = (dict["error"] as? String) ?? "画像を取得できませんでした"
+                case .failure(let error):
+                    self.nativeAnswerError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func closeSlideDrawer() {
+        activeSlideTab = nil
+        nativeAnswerImage = nil
+        nativeAnswerError = nil
+        isLoadingAnswer = false
+    }
+
+    func slidePrev() {
+        showSlideContentsMenu = false
+        slideContentsLinks = []
+        currentView?.evaluateJavaScript(WebScripts.clickSlideNav(isNext: false), completionHandler: nil)
+        closeSlideDrawer()
+        answerImageCache.removeAll()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            self?.refreshSlideStatus()
+        }
+    }
+
+    func slideNext() {
+        showSlideContentsMenu = false
+        slideContentsLinks = []
+        currentView?.evaluateJavaScript(WebScripts.clickSlideNav(isNext: true), completionHandler: nil)
+        closeSlideDrawer()
+        answerImageCache.removeAll()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            self?.refreshSlideStatus()
+        }
+    }
+
+    func goBack() {
+        currentView?.goBack()
+    }
+
+    func goForward() {
+        currentView?.goForward()
+    }
+
+    func reload() {
+        currentView?.reload()
+    }
+
+    func stopLoading() {
+        currentView?.stopLoading()
+    }
+
+    func closePopup() {
+        onClosePopup?()
+    }
+
+    func openHome() {
+        onClosePopup?()
+        guard let url = URL(string: WebViewModel.homeURLString) else { return }
+        webView?.load(URLRequest(url: url))
+    }
+
+    func goHome() {
+        openHome()
+    }
+
+    func load(urlString: String) {
+        guard let url = URL(string: urlString) else { return }
+        currentView?.load(URLRequest(url: url))
+    }
+
+    func captureSnapshot(completion: @escaping (UIImage?) -> Void) {
+        guard let webView = currentView, webView.bounds.width > 0, webView.bounds.height > 0 else {
+            completion(nil)
+            return
+        }
+        let config = WKSnapshotConfiguration()
+        config.rect = webView.bounds
+        config.afterScreenUpdates = true
+        webView.takeSnapshot(with: config) { image, _ in
+            DispatchQueue.main.async {
+                completion(image)
+            }
+        }
+    }
+
+    func runDOMDiagnostics(completion: @escaping (String) -> Void) {
+        guard let webView = currentView else {
+            completion("WebView がまだ準備できていません")
+            return
+        }
+        webView.evaluateJavaScript(WebScripts.domDiagnostics) { result, error in
+            let text: String
+            if let error = error {
+                text = "診断に失敗しました: \(error.localizedDescription)"
+            } else if let string = result as? String {
+                text = string
+            } else {
+                text = "診断結果を取得できませんでした"
+            }
+            DispatchQueue.main.async {
+                completion(text)
+            }
+        }
+    }
+}
+
+// MARK: - Web ペイン用ホスト（ポップアップ／小問を同じペイン内に重ねる）
+
+final class WebPaneHostView: UIView {
+    let mainWebView: WKWebView
+    private(set) var popupWebViews: [WKWebView] = []
+    private let popupHeader = UIView()
+    private let backButton = UIButton(type: .system)
+    private let titleLabel = UILabel()
+    private let headerHeight: CGFloat = 36
+
+    var onPopupChange: ((WKWebView?) -> Void)?
+    var hidePopupHeader: Bool = true {
+        didSet {
+            if oldValue != hidePopupHeader {
+                setNeedsLayout()
+                popupHeader.isHidden = hidePopupHeader || popupWebViews.isEmpty
+            }
+        }
+    }
+
+    var activeWebView: WKWebView {
+        popupWebViews.last ?? mainWebView
+    }
+
+    init(mainWebView: WKWebView) {
+        self.mainWebView = mainWebView
+        super.init(frame: .zero)
+        backgroundColor = .white
+        clipsToBounds = true
+
+        addSubview(mainWebView)
+
+        popupHeader.backgroundColor = UIColor.secondarySystemBackground
+        popupHeader.isHidden = true
+        let separator = UIView()
+        separator.backgroundColor = UIColor.separator
+        separator.translatesAutoresizingMaskIntoConstraints = false
+        popupHeader.addSubview(separator)
+
+        var config = UIButton.Configuration.plain()
+        config.title = "教材に戻る"
+        config.image = UIImage(systemName: "chevron.backward")
+        config.imagePadding = 4
+        config.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 8)
+        backButton.configuration = config
+        backButton.addTarget(self, action: #selector(handleBackTapped), for: .touchUpInside)
+        backButton.translatesAutoresizingMaskIntoConstraints = false
+        popupHeader.addSubview(backButton)
+
+        titleLabel.font = UIFont.preferredFont(forTextStyle: .footnote)
+        titleLabel.textColor = UIColor.secondaryLabel
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        popupHeader.addSubview(titleLabel)
+
+        NSLayoutConstraint.activate([
+            backButton.leadingAnchor.constraint(equalTo: popupHeader.leadingAnchor, constant: 4),
+            backButton.centerYAnchor.constraint(equalTo: popupHeader.centerYAnchor),
+            titleLabel.leadingAnchor.constraint(equalTo: backButton.trailingAnchor, constant: 8),
+            titleLabel.trailingAnchor.constraint(equalTo: popupHeader.trailingAnchor, constant: -12),
+            titleLabel.centerYAnchor.constraint(equalTo: popupHeader.centerYAnchor),
+            separator.leadingAnchor.constraint(equalTo: popupHeader.leadingAnchor),
+            separator.trailingAnchor.constraint(equalTo: popupHeader.trailingAnchor),
+            separator.bottomAnchor.constraint(equalTo: popupHeader.bottomAnchor),
+            separator.heightAnchor.constraint(equalToConstant: 0.5)
+        ])
+
+        addSubview(popupHeader)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func pushPopup(_ webView: WKWebView) {
+        popupWebViews.append(webView)
+        addSubview(webView)
+        popupHeader.isHidden = hidePopupHeader
+        bringSubviewToFront(popupHeader)
+        bringSubviewToFront(webView)
+        updateTitle(webView.title)
+        setNeedsLayout()
+        layoutIfNeeded()
+        onPopupChange?(activeWebView)
+    }
+
+    func closeTopPopup() {
+        guard let top = popupWebViews.popLast() else { return }
+        top.stopLoading()
+        top.navigationDelegate = nil
+        top.uiDelegate = nil
+        top.removeFromSuperview()
+        if let next = popupWebViews.last {
+            popupHeader.isHidden = hidePopupHeader
+            updateTitle(next.title)
+            bringSubviewToFront(popupHeader)
+            bringSubviewToFront(next)
+        } else {
+            popupHeader.isHidden = true
+            titleLabel.text = ""
+        }
+        setNeedsLayout()
+        onPopupChange?(activeWebView)
+    }
+
+    func closeSpecificPopup(_ webView: WKWebView) {
+        guard let idx = popupWebViews.firstIndex(where: { $0 === webView }) else { return }
+        let removed = popupWebViews.remove(at: idx)
+        removed.stopLoading()
+        removed.navigationDelegate = nil
+        removed.uiDelegate = nil
+        removed.removeFromSuperview()
+        if let next = popupWebViews.last {
+            popupHeader.isHidden = hidePopupHeader
+            updateTitle(next.title)
+            bringSubviewToFront(popupHeader)
+            bringSubviewToFront(next)
+        } else {
+            popupHeader.isHidden = true
+            titleLabel.text = ""
+        }
+        setNeedsLayout()
+        onPopupChange?(activeWebView)
+    }
+
+    func closeAllPopups() {
+        while !popupWebViews.isEmpty {
+            closeTopPopup()
+        }
+    }
+
+    func updateTitle(_ title: String?) {
+        let trimmed = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        titleLabel.text = trimmed.isEmpty ? "小問 / 別タブ" : trimmed
+    }
+
+    @objc private func handleBackTapped() {
+        closeTopPopup()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        mainWebView.frame = bounds
+        let effectiveHeaderHeight: CGFloat = (hidePopupHeader || popupWebViews.isEmpty) ? 0 : headerHeight
+        popupHeader.frame = CGRect(x: 0, y: 0, width: bounds.width, height: effectiveHeaderHeight)
+        popupHeader.isHidden = (effectiveHeaderHeight == 0)
+        let contentFrame = CGRect(x: 0, y: effectiveHeaderHeight, width: bounds.width, height: max(bounds.height - effectiveHeaderHeight, 0))
+        for popup in popupWebViews {
+            popup.frame = contentFrame
+        }
+    }
+}
+
+// MARK: - StudyWebView
+
+struct StudyWebView: UIViewRepresentable {
+    @ObservedObject var model: WebViewModel
+    let userAgentMode: UserAgentMode
+    let isDarkModeInvert: Bool
+    let useBuiltInFocusCSS: Bool
+    let isFocusCSSEnabled: Bool
+    let focusCSS: String
+    var topContentInset: CGFloat = 0
+    var bottomContentInset: CGFloat = 0
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeUIView(context: Context) -> WebPaneHostView {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .default()
+        configuration.defaultWebpagePreferences.allowsContentJavaScript = true
+        configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
+        configuration.allowsInlineMediaPlayback = true
+
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        configure(webView, coordinator: context.coordinator, userAgent: userAgentMode.userAgent)
+
+        let host = WebPaneHostView(mainWebView: webView)
+        host.onPopupChange = { [weak coordinator = context.coordinator] active in
+            coordinator?.activeWebViewChanged(to: active)
+        }
+
+        context.coordinator.hostView = host
+        context.coordinator.webView = webView
+        model.webView = webView
+        model.activeWebView = webView
+        model.onClosePopup = { [weak host] in
+            host?.closeAllPopups()
+        }
+
+        let targetURL = StudySessionStore.loadLastStudyURL() ?? URL(string: WebViewModel.homeURLString)
+        if let url = targetURL {
+            StudyCookieVault.restore(into: configuration.websiteDataStore.httpCookieStore) {
+                webView.load(URLRequest(url: url))
+            }
+        }
+        return host
+    }
+
+    private func configure(_ webView: WKWebView, coordinator: Coordinator, userAgent: String?) {
+        webView.navigationDelegate = coordinator
+        webView.uiDelegate = coordinator
+        webView.allowsBackForwardNavigationGestures = true
+        webView.customUserAgent = userAgent
+        let initialBg: UIColor = isDarkModeInvert
+            ? UIColor(red: 0.078, green: 0.082, blue: 0.090, alpha: 1.0)
+            : .white
+        webView.isOpaque = true
+        webView.backgroundColor = initialBg
+        webView.scrollView.backgroundColor = initialBg
+
+        let tapRecognizer = UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.handleWebTap))
+        tapRecognizer.cancelsTouchesInView = false
+        tapRecognizer.delegate = coordinator
+        webView.addGestureRecognizer(tapRecognizer)
+    }
+
+    func updateUIView(_ host: WebPaneHostView, context: Context) {
+        context.coordinator.parent = self
+        let mainWebView = host.mainWebView
+        model.webView = mainWebView
+        model.activeWebView = host.activeWebView
+        model.onClosePopup = { [weak host] in
+            host?.closeAllPopups()
+        }
+
+        if context.coordinator.lastUserAgentMode != userAgentMode {
+            let isFirst = (context.coordinator.lastUserAgentMode == nil)
+            context.coordinator.lastUserAgentMode = userAgentMode
+            mainWebView.customUserAgent = userAgentMode.userAgent
+            for popup in host.popupWebViews {
+                popup.customUserAgent = userAgentMode.userAgent
+            }
+            if !isFirst && mainWebView.url != nil {
+                mainWebView.reload()
+            }
+        }
+
+        let effectiveCSS = Self.combinedCSS(
+            useBuiltIn: useBuiltInFocusCSS,
+            darkModeInvert: isDarkModeInvert,
+            customEnabled: isFocusCSSEnabled,
+            customCSS: focusCSS
+        )
+        host.hidePopupHeader = true
+        let webBg: UIColor = isDarkModeInvert
+            ? UIColor(red: 0.078, green: 0.082, blue: 0.090, alpha: 1.0)
+            : .white
+        host.backgroundColor = webBg
+        let inset = UIEdgeInsets(top: topContentInset, left: 0, bottom: bottomContentInset, right: 0)
+        for view in [mainWebView] + host.popupWebViews {
+            view.backgroundColor = webBg
+            view.scrollView.backgroundColor = webBg
+            if view.scrollView.contentInset != inset {
+                let wasAtTop = view.scrollView.contentOffset.y <= -view.scrollView.contentInset.top + 2
+                view.scrollView.contentInset = inset
+                view.scrollView.scrollIndicatorInsets = inset
+                if wasAtTop {
+                    view.scrollView.contentOffset = CGPoint(x: view.scrollView.contentOffset.x, y: -inset.top)
+                }
+            }
+            #if compiler(>=6.2)
+            if #available(iOS 26.0, *) {
+                view.scrollView.topEdgeEffect.style = .hard
+                view.scrollView.topEdgeEffect.isHidden = false
+            }
+            #endif
+        }
+        context.coordinator.applyFocusCSS(css: effectiveCSS, to: mainWebView, popups: host.popupWebViews)
+    }
+
+    static func combinedCSS(useBuiltIn: Bool, darkModeInvert: Bool, customEnabled: Bool, customCSS: String) -> String {
+        var parts: [String] = []
+        if useBuiltIn {
+            parts.append(WebScripts.builtInFocusCSS)
+        }
+        if darkModeInvert {
+            parts.append(WebScripts.darkModeWebCSS)
+        }
+        if customEnabled {
+            let trimmed = customCSS.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                parts.append(trimmed)
+            }
+        }
+        return parts.joined(separator: "\n")
+    }
+
+    static func dismantleUIView(_ host: WebPaneHostView, coordinator: Coordinator) {
+        host.closeAllPopups()
+        host.mainWebView.navigationDelegate = nil
+        host.mainWebView.uiDelegate = nil
+        host.mainWebView.stopLoading()
+    }
+
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, UIGestureRecognizerDelegate {
+        var parent: StudyWebView
+        weak var hostView: WebPaneHostView?
+        weak var webView: WKWebView?
+        var lastUserAgentMode: UserAgentMode?
+        private var lastCSS: String?
+        private var resignObserver: NSObjectProtocol?
+
+        init(_ parent: StudyWebView) {
+            self.parent = parent
+            super.init()
+            resignObserver = NotificationCenter.default.addObserver(
+                forName: UIApplication.willResignActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                guard let self = self,
+                      let active = self.hostView?.activeWebView ?? self.webView else { return }
+                if let urlStr = active.url?.absoluteString {
+                    StudySessionStore.saveLastStudyURL(urlStr)
+                }
+                StudyCookieVault.save(from: active.configuration.websiteDataStore.httpCookieStore)
+            }
+        }
+
+        deinit {
+            if let obs = resignObserver {
+                NotificationCenter.default.removeObserver(obs)
+            }
+        }
+
+        func activeWebViewChanged(to active: WKWebView?) {
+            parent.model.activeWebView = active ?? webView
+            parent.model.hasPopup = !(hostView?.popupWebViews.isEmpty ?? true)
+            if let active = active {
+                updateNavigationState(active)
+            }
+        }
+
+        @objc func handleWebTap() {
+            CanvasToolPicker.shared.yieldForWebInput()
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            return true
+        }
+
+        // MARK: 集中 CSS
+
+        func applyFocusCSS(css: String, to webView: WKWebView, popups: [WKWebView]) {
+            if lastCSS == css && lastCSS != nil {
+                return
+            }
+            let isFirstCall = (lastCSS == nil)
+            lastCSS = css
+
+            let controller = webView.configuration.userContentController
+            controller.removeAllUserScripts()
+            let hasCSS = !css.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if hasCSS {
+                let userScript = WKUserScript(
+                    source: WebScripts.focusCSSUserScript(css: css),
+                    injectionTime: .atDocumentEnd,
+                    forMainFrameOnly: true
+                )
+                controller.addUserScript(userScript)
+            }
+
+            if isFirstCall { return }
+            let js = hasCSS ? WebScripts.applyFocusCSS(css: css) : WebScripts.removeFocusCSS
+            if webView.url != nil {
+                webView.evaluateJavaScript(js, completionHandler: nil)
+            }
+            for popup in popups where popup.url != nil {
+                popup.evaluateJavaScript(js, completionHandler: nil)
+            }
+        }
+
+        // MARK: WKNavigationDelegate
+
+        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+            if !parent.model.isLoading {
+                parent.model.isLoading = true
+            }
+            if parent.model.lastErrorMessage != nil {
+                parent.model.lastErrorMessage = nil
+            }
+            updateNavigationState(webView)
+        }
+
+        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+            updateNavigationState(webView)
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            if parent.model.isLoading {
+                parent.model.isLoading = false
+            }
+            updateNavigationState(webView)
+            if let url = webView.url, let host = url.host?.lowercased() {
+                if AppConfig.cookieDomains.contains(where: { !$0.isEmpty && host.contains($0.lowercased()) }) {
+                    StudyCookieVault.save(from: webView.configuration.websiteDataStore.httpCookieStore)
+                }
+                let isLoginHost = AppConfig.sessionHostKeywords.contains(where: { !$0.isEmpty && host.contains($0.lowercased()) })
+                let isLoginPath = AppConfig.loginPagePathKeywords.contains(where: { !$0.isEmpty && url.path.contains($0) })
+                let cbID = AppConfig.autoLoginCheckboxID
+                if isLoginHost && isLoginPath && !cbID.isEmpty {
+                    let safeID = cbID.replacingOccurrences(of: "'", with: "")
+                    webView.evaluateJavaScript(
+                        "(function(){var cb=document.getElementById('\(safeID)');if(cb&&!cb.checked){cb.click();}})();"
+                    )
+                }
+            }
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            if parent.model.isLoading {
+                parent.model.isLoading = false
+            }
+            record(error: error)
+            updateNavigationState(webView)
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            if parent.model.isLoading {
+                parent.model.isLoading = false
+            }
+            record(error: error)
+            updateNavigationState(webView)
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            parent.model.isLoading = false
+            parent.model.lastErrorMessage = "WebView が再起動しました。再読み込みします。"
+            webView.reload()
+        }
+
+        private func record(error: Error) {
+            let nsError = error as NSError
+            if nsError.code == NSURLErrorCancelled && nsError.domain == NSURLErrorDomain {
+                return
+            }
+            parent.model.lastErrorMessage = error.localizedDescription
+        }
+
+        private func updateNavigationState(_ webView: WKWebView) {
+            guard webView === (hostView?.activeWebView ?? self.webView) else { return }
+            let model = parent.model
+            if model.canGoBack != webView.canGoBack {
+                model.canGoBack = webView.canGoBack
+            }
+            if model.canGoForward != webView.canGoForward {
+                model.canGoForward = webView.canGoForward
+            }
+            if let urlString = webView.url?.absoluteString {
+                if model.currentURLString != urlString {
+                    model.currentURLString = urlString
+                }
+                let isSlide = urlString.contains("slide viewer")
+                let isBook = urlString.contains("viewer.html") && !isSlide
+                if isSlide || isBook {
+                    StudySessionStore.saveLastStudyURL(urlString)
+                }
+                if model.isBookViewer != isBook {
+                    model.isBookViewer = isBook
+                }
+                if model.isSlideViewer != isSlide {
+                    model.isSlideViewer = isSlide
+                    hostView?.hidePopupHeader = true
+                    if isSlide {
+                        model.startSlideStatusPolling()
+                    } else {
+                        model.stopSlideStatusPolling()
+                        model.closeSlideDrawer()
+                        model.availableSlideTabs = []
+                        model.slideTimerText = ""
+                        model.hasSlideContents = false
+                        model.slideContentsLinks = []
+                        model.showSlideContentsMenu = false
+                    }
+                } else if isSlide {
+                    model.refreshSlideStatus()
+                }
+            }
+            let title = webView.title ?? ""
+            if model.pageTitle != title {
+                model.pageTitle = title
+            }
+            if hostView?.popupWebViews.contains(where: { $0 === webView }) == true {
+                hostView?.updateTitle(title)
+            }
+        }
+
+        // MARK: WKUIDelegate
+
+        func webView(
+            _ webView: WKWebView,
+            createWebViewWith configuration: WKWebViewConfiguration,
+            for navigationAction: WKNavigationAction,
+            windowFeatures: WKWindowFeatures
+        ) -> WKWebView? {
+            guard let host = hostView else {
+                if navigationAction.targetFrame == nil, let url = navigationAction.request.url {
+                    webView.load(URLRequest(url: url))
+                }
+                return nil
+            }
+            // window.open('', ...) + document.write / location.href や target="_blank" に完全対応
+            let popup = WKWebView(frame: .zero, configuration: configuration)
+            popup.navigationDelegate = self
+            popup.uiDelegate = self
+            popup.allowsBackForwardNavigationGestures = true
+            popup.customUserAgent = parent.userAgentMode.userAgent
+            let popupBg: UIColor = parent.isDarkModeInvert
+                ? UIColor(red: 0.078, green: 0.082, blue: 0.090, alpha: 1.0)
+                : .white
+            popup.isOpaque = true
+            popup.backgroundColor = popupBg
+            popup.scrollView.backgroundColor = popupBg
+
+            let tapRecognizer = UITapGestureRecognizer(target: self, action: #selector(handleWebTap))
+            tapRecognizer.cancelsTouchesInView = false
+            tapRecognizer.delegate = self
+            popup.addGestureRecognizer(tapRecognizer)
+
+            host.pushPopup(popup)
+            return popup
+        }
+
+        func webViewDidClose(_ webView: WKWebView) {
+            hostView?.closeSpecificPopup(webView)
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            runJavaScriptAlertPanelWithMessage message: String,
+            initiatedByFrame frame: WKFrameInfo,
+            completionHandler: @escaping () -> Void
+        ) {
+            let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in
+                completionHandler()
+            })
+            if !presentOverlay(alert, from: webView) {
+                completionHandler()
+            }
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            runJavaScriptConfirmPanelWithMessage message: String,
+            initiatedByFrame frame: WKFrameInfo,
+            completionHandler: @escaping (Bool) -> Void
+        ) {
+            let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "キャンセル", style: .cancel) { _ in
+                completionHandler(false)
+            })
+            alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in
+                completionHandler(true)
+            })
+            if !presentOverlay(alert, from: webView) {
+                completionHandler(false)
+            }
+        }
+
+        private func presentOverlay(_ alert: UIAlertController, from webView: WKWebView) -> Bool {
+            guard let presenter = presenter(for: webView) else { return false }
+            presenter.present(alert, animated: true, completion: nil)
+            return true
+        }
+
+        private func presenter(for webView: WKWebView) -> UIViewController? {
+            if let top = UIApplication.topViewController() {
+                return top
+            }
+            var candidate = webView.window?.rootViewController
+            while let presented = candidate?.presentedViewController {
+                candidate = presented
+            }
+            return candidate
+        }
+    }
+}
+
+// MARK: - 最前面の ViewController
+
+extension UIApplication {
+    static func topViewController() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let activeScene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        guard let window = activeScene?.windows.first(where: { $0.isKeyWindow }) ?? activeScene?.windows.first else {
+            return nil
+        }
+        var top = window.rootViewController
+        while let presented = top?.presentedViewController {
+            top = presented
+        }
+        if let navigation = top as? UINavigationController {
+            return navigation.visibleViewController ?? navigation
+        }
+        if let tab = top as? UITabBarController {
+            return tab.selectedViewController ?? tab
+        }
+        return top
+    }
+}

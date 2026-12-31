@@ -1,0 +1,1862 @@
+import Foundation
+import SwiftUI
+import UIKit
+import PencilKit
+import PDFKit
+
+// MARK: - 共有ツールピッカー
+
+final class CanvasToolPicker: ObservableObject {
+    static let shared = CanvasToolPicker()
+
+    let picker = PKToolPicker()
+    @Published var isVisible: Bool = true
+
+    private weak var activeCanvas: PKCanvasView?
+    private(set) var isDarkInkMode: Bool = false
+
+    private init() {}
+
+    func updateColorUserInterfaceStyle(isDark: Bool) {
+        isDarkInkMode = isDark
+        let style: UIUserInterfaceStyle = isDark ? .dark : .light
+        picker.colorUserInterfaceStyle = style
+        if let canvas = activeCanvas {
+            canvas.overrideUserInterfaceStyle = style
+            canvas.tool = picker.selectedTool
+        }
+    }
+
+    /// 現在の操作対象キャンバスを登録してツールピッカーを表示する
+    func setActive(_ canvas: PKCanvasView) {
+        guard activeCanvas !== canvas else { return }
+        if let old = activeCanvas {
+            picker.removeObserver(old)
+            picker.setVisible(false, forFirstResponder: old)
+        }
+        activeCanvas = canvas
+        let style: UIUserInterfaceStyle = isDarkInkMode ? .dark : .light
+        picker.colorUserInterfaceStyle = style
+        canvas.overrideUserInterfaceStyle = style
+        picker.addObserver(canvas)
+        canvas.tool = picker.selectedTool
+        refresh()
+    }
+
+    func deactivate(_ canvas: PKCanvasView) {
+        guard activeCanvas === canvas else { return }
+        picker.removeObserver(canvas)
+        picker.setVisible(false, forFirstResponder: canvas)
+        if canvas.isFirstResponder {
+            canvas.resignFirstResponder()
+        }
+        activeCanvas = nil
+    }
+
+    func yieldForWebInput() {
+        guard let canvas = activeCanvas else { return }
+        if canvas.isFirstResponder {
+            canvas.resignFirstResponder()
+        }
+    }
+
+    func show() {
+        if !isVisible {
+            isVisible = true
+        }
+        refresh()
+    }
+
+    func toggleVisibility() {
+        isVisible.toggle()
+        refresh()
+    }
+
+    /// ウィンドウへのアタッチ後や状態変化後に setVisible + becomeFirstResponder をやり直す
+    func refresh() {
+        guard let canvas = activeCanvas else { return }
+        guard canvas.window != nil, canvas.isUserInteractionEnabled else {
+            picker.setVisible(false, forFirstResponder: canvas)
+            if canvas.isFirstResponder {
+                canvas.resignFirstResponder()
+            }
+            return
+        }
+        picker.setVisible(isVisible, forFirstResponder: canvas)
+        if isVisible {
+            if !canvas.isFirstResponder {
+                canvas.becomeFirstResponder()
+            }
+        } else if canvas.isFirstResponder {
+            canvas.resignFirstResponder()
+        }
+    }
+}
+
+// MARK: - ツールバー操作用コントローラ
+
+final class CanvasController {
+    weak var canvasView: PKCanvasView?
+    var onDrawingReplaced: ((PKDrawing) -> Void)?
+
+    func undo() {
+        guard let canvas = canvasView, let manager = canvas.undoManager, manager.canUndo else { return }
+        manager.undo()
+    }
+
+    func redo() {
+        guard let canvas = canvasView, let manager = canvas.undoManager, manager.canRedo else { return }
+        manager.redo()
+    }
+
+    func applyDrawingPolicy(_ policy: PKCanvasViewDrawingPolicy) {
+        guard let canvas = canvasView else { return }
+        canvas.drawingPolicy = policy
+        canvas.panGestureRecognizer.minimumNumberOfTouches = (policy == .anyInput) ? 2 : 1
+    }
+
+    func clear() {
+        guard let canvas = canvasView else { return }
+        let prev = canvas.drawing
+        guard !prev.strokes.isEmpty else { return }
+        Self.applyDrawingWithUndo(
+            PKDrawing(),
+            previousDrawing: prev,
+            on: canvas,
+            actionName: "全消去",
+            onChange: onDrawingReplaced
+        )
+    }
+
+    /// 貼付・変形・削除・全消去を undoManager 経由で反映し、↩ / ↪ で自在に行き来できるようにする
+    static func applyDrawingWithUndo(
+        _ newDrawing: PKDrawing,
+        previousDrawing: PKDrawing,
+        on canvas: PKCanvasView,
+        actionName: String,
+        onChange: ((PKDrawing) -> Void)?
+    ) {
+        canvas.drawing = newDrawing
+        onChange?(newDrawing)
+        guard let manager = canvas.undoManager else { return }
+        manager.registerUndo(withTarget: canvas) { [weak canvas] _ in
+            guard let canvas = canvas else { return }
+            applyDrawingWithUndo(
+                previousDrawing,
+                previousDrawing: newDrawing,
+                on: canvas,
+                actionName: actionName,
+                onChange: onChange
+            )
+        }
+        manager.setActionName(actionName)
+    }
+}
+
+// MARK: - PencilKit キャンバス本体
+
+final class PencilCanvasView: PKCanvasView {
+    var onWindowChange: (() -> Void)?
+
+    override var canBecomeFirstResponder: Bool { true }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        onWindowChange?()
+    }
+}
+
+// MARK: - 紙面の背景（方眼 / ドット / 無地）
+
+enum PaperPattern {
+    private static let baseSpacing: CGFloat = 24
+    private static let gridLineColorLight = UIColor(red: 0.78, green: 0.85, blue: 0.92, alpha: 1)
+    private static let dotColorLight = UIColor(red: 0.70, green: 0.77, blue: 0.86, alpha: 1)
+    private static let paperDark = UIColor(red: 0.078, green: 0.082, blue: 0.090, alpha: 1)
+    private static let gridLineColorDark = UIColor(red: 0.17, green: 0.21, blue: 0.27, alpha: 1)
+    private static let dotColorDark = UIColor(red: 0.28, green: 0.34, blue: 0.43, alpha: 1)
+
+    static func backgroundColor(for style: PaperStyle, isDark: Bool, zoomScale: CGFloat = 1.0) -> UIColor {
+        let base: UIColor = isDark ? paperDark : .white
+        switch style {
+        case .plain:
+            return base
+        case .grid:
+            return tiledPattern(dots: false, isDark: isDark, zoomScale: zoomScale)
+        case .dots:
+            return tiledPattern(dots: true, isDark: isDark, zoomScale: zoomScale)
+        }
+    }
+
+    private static func tiledPattern(dots: Bool, isDark: Bool, zoomScale: CGFloat) -> UIColor {
+        let scale = max(UIScreen.main.scale, 1.0)
+        let s = max(0.4, min(zoomScale, 4.0))
+        // タイルサイズを整数ピクセルにスナップして、縮小・拡大時のドットの滲みや大きさムラをなくす
+        let tilePx = max(8.0, round(baseSpacing * s * scale))
+        let spacing = tilePx / scale
+        let tile = CGSize(width: spacing, height: spacing)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = scale
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: tile, format: format)
+        let base: UIColor = isDark ? paperDark : .white
+        let lineCol = isDark ? gridLineColorDark : gridLineColorLight
+        let dotCol = isDark ? dotColorDark : dotColorLight
+        let image = renderer.image { rendererContext in
+            let cg = rendererContext.cgContext
+            base.setFill()
+            cg.fill(CGRect(origin: .zero, size: tile))
+            if dots {
+                // 拡大しても水玉みたいに太りすぎないよう半径の上限を抑え、中央もピクセル揃えにする
+                let targetR = max(0.8, min(1.05 * s, 1.75))
+                let rPx = max(1.5, round(targetR * scale * 2.0) / 2.0)
+                let r = rPx / scale
+                let center = floor(tilePx / 2.0) / scale
+                dotCol.setFill()
+                cg.fillEllipse(in: CGRect(x: center - r, y: center - r, width: r * 2, height: r * 2))
+            } else {
+                let lwPx = max(1.0, round(0.65 * min(s, 1.6) * scale))
+                let lw = lwPx / scale
+                let offset = 0.5 / scale
+                cg.setStrokeColor(lineCol.cgColor)
+                cg.setLineWidth(lw)
+                cg.move(to: CGPoint(x: offset, y: 0))
+                cg.addLine(to: CGPoint(x: offset, y: spacing))
+                cg.move(to: CGPoint(x: 0, y: offset))
+                cg.addLine(to: CGPoint(x: spacing, y: offset))
+                cg.strokePath()
+            }
+        }
+        return UIColor(patternImage: image)
+    }
+}
+
+// MARK: - 計算ノート用ホストビュー（PKCanvasView 自身がスクロール & 拡大縮小して常にクッキリ描画）
+
+final class NoteCanvasHostView: UIView {
+    let canvasView = PencilCanvasView(frame: .zero)
+    let underlayView = UIView()
+    let pdfContainerView = UIView()
+    let screenshotView = UIImageView()
+
+    private var lastPatternScale: CGFloat = 1.0
+    private var lastBaseWidth: CGFloat = 0
+    private var lastBaseHeight: CGFloat = 0
+
+    let transformOverlay = StrokeTransformOverlayView(frame: .zero)
+    var isTransformMode: Bool = false {
+        didSet {
+            if oldValue != isTransformMode {
+                if !isTransformMode {
+                    transformOverlay.commitIfNeeded()
+                }
+                transformOverlay.isHidden = !isTransformMode
+                transformOverlay.isUserInteractionEnabled = isTransformMode
+                canvasView.isUserInteractionEnabled = !isTransformMode
+                if isTransformMode {
+                    bringSubviewToFront(transformOverlay)
+                    transformOverlay.resetToIdle()
+                } else {
+                    CanvasToolPicker.shared.refresh()
+                }
+            }
+        }
+    }
+
+    // PDF レイアウト・レンダリングキャッシュ
+    private var pdfPageViews: [Int: UIImageView] = [:]
+    private var pdfPageScales: [Int: CGFloat] = [:]
+    private var pdfPageRects: [(index: Int, baseRect: CGRect)] = []
+    private var pdfTotalBaseHeight: CGFloat = 0
+    private var lastPDFDocID: ObjectIdentifier?
+    private var lastPDFMode: PDFDisplayMode = .continuous
+    private var lastPDFCurrentPage: Int = -1
+    private var lastPDFLayoutWidth: CGFloat = 0
+    private var lastViewportWidth: CGFloat = 0
+    private var lastFitZoom: CGFloat = 1.0
+    var pdfCanonicalWidth: CGFloat? = nil
+    var onCanonicalWidthEstablished: ((CGFloat) -> Void)?
+
+    var pdfDocument: PDFDocument? {
+        didSet {
+            let newID = pdfDocument.map(ObjectIdentifier.init)
+            if newID != lastPDFDocID {
+                clearPDFViews()
+                lastPDFDocID = newID
+                lastPDFLayoutWidth = 0
+                lastViewportWidth = 0
+                applyContentSizeAndUnderlay(forcePattern: false)
+            }
+        }
+    }
+
+    var pdfDisplayMode: PDFDisplayMode = .continuous {
+        didSet {
+            if oldValue != pdfDisplayMode {
+                clearPDFViews()
+                lastPDFMode = pdfDisplayMode
+                lastPDFLayoutWidth = 0
+                applyContentSizeAndUnderlay(forcePattern: false)
+            }
+        }
+    }
+
+    var pdfCurrentPage: Int = 0 {
+        didSet {
+            if oldValue != pdfCurrentPage {
+                if pdfDisplayMode == .paged {
+                    clearPDFViews()
+                    lastPDFLayoutWidth = 0
+                }
+                lastPDFCurrentPage = pdfCurrentPage
+                applyContentSizeAndUnderlay(forcePattern: false)
+            }
+        }
+    }
+
+    var canvasHeight: CGFloat = NoteItem.defaultCanvasHeight {
+        didSet {
+            if oldValue != canvasHeight {
+                applyContentSizeAndUnderlay(forcePattern: false)
+            }
+        }
+    }
+
+    var paperStyle: PaperStyle = .grid {
+        didSet {
+            if oldValue != paperStyle {
+                updatePattern(force: true)
+            }
+        }
+    }
+
+    var isDarkPaper: Bool = false {
+        didSet {
+            if oldValue != isDarkPaper {
+                applyTheme()
+            }
+        }
+    }
+
+    var screenshot: UIImage? {
+        didSet {
+            screenshotView.image = screenshot
+            screenshotView.isHidden = (screenshot == nil)
+            syncUnderlayLayout(forcePattern: false)
+            if screenshot != nil {
+                canvasView.setContentOffset(.zero, animated: true)
+            }
+        }
+    }
+
+    private func clearPDFViews() {
+        for v in pdfPageViews.values {
+            v.removeFromSuperview()
+        }
+        pdfPageViews.removeAll()
+        pdfPageScales.removeAll()
+        pdfPageRects.removeAll()
+        pdfTotalBaseHeight = 0
+    }
+
+    private func applyTheme() {
+        let style: UIUserInterfaceStyle = isDarkPaper ? .dark : .light
+        overrideUserInterfaceStyle = style
+        canvasView.overrideUserInterfaceStyle = style
+        let base: UIColor = isDarkPaper
+            ? UIColor(red: 0.078, green: 0.082, blue: 0.090, alpha: 1)
+            : .white
+        backgroundColor = base
+        canvasView.backgroundColor = .clear
+        updatePattern(force: true)
+        screenshotView.layer.borderColor = (isDarkPaper ? UIColor(white: 0.28, alpha: 1) : UIColor(white: 0.82, alpha: 1)).cgColor
+        let pageBorder = (isDarkPaper ? UIColor(white: 0.28, alpha: 1) : UIColor(white: 0.84, alpha: 1)).cgColor
+        for iv in pdfPageViews.values {
+            iv.layer.borderColor = pageBorder
+        }
+    }
+
+    private func updatePattern(force: Bool) {
+        let z = max(canvasView.minimumZoomScale, min(canvasView.zoomScale, canvasView.maximumZoomScale))
+        if !force && abs(z - lastPatternScale) < 0.02 { return }
+        lastPatternScale = z
+        underlayView.backgroundColor = PaperPattern.backgroundColor(for: paperStyle, isDark: isDarkPaper, zoomScale: z)
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        clipsToBounds = true
+
+        canvasView.isOpaque = false
+        canvasView.backgroundColor = .clear
+        canvasView.isScrollEnabled = true
+        canvasView.alwaysBounceVertical = true
+        canvasView.showsVerticalScrollIndicator = true
+        canvasView.showsHorizontalScrollIndicator = true
+        canvasView.minimumZoomScale = 1.0
+        canvasView.maximumZoomScale = 4.0
+        canvasView.bouncesZoom = true
+        canvasView.contentInsetAdjustmentBehavior = .never
+        canvasView.contentInset = .zero
+        addSubview(canvasView)
+
+        underlayView.isUserInteractionEnabled = false
+        canvasView.insertSubview(underlayView, at: 0)
+
+        pdfContainerView.isUserInteractionEnabled = false
+        pdfContainerView.backgroundColor = .clear
+        underlayView.addSubview(pdfContainerView)
+
+        screenshotView.contentMode = .scaleAspectFit
+        screenshotView.isUserInteractionEnabled = false
+        screenshotView.layer.borderWidth = 1
+        screenshotView.isHidden = true
+        underlayView.addSubview(screenshotView)
+
+        transformOverlay.isHidden = true
+        transformOverlay.isUserInteractionEnabled = false
+        transformOverlay.canvasView = canvasView
+        addSubview(transformOverlay)
+
+        applyTheme()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if canvasView.frame != bounds {
+            canvasView.frame = bounds
+        }
+        if transformOverlay.frame != bounds {
+            transformOverlay.frame = bounds
+        }
+        applyContentSizeAndUnderlay(forcePattern: false)
+    }
+
+    private func rebuildPDFPageRectsIfNeeded(baseWidth: CGFloat) {
+        guard let doc = pdfDocument, doc.pageCount > 0, baseWidth > 20 else {
+            if !pdfPageRects.isEmpty { clearPDFViews() }
+            return
+        }
+        if abs(baseWidth - lastPDFLayoutWidth) < 0.5 && !pdfPageRects.isEmpty { return }
+        lastPDFLayoutWidth = baseWidth
+        pdfPageRects.removeAll()
+
+        let hPad: CGFloat = 10
+        let vPad: CGFloat = 10
+        let gap: CGFloat = 14
+        let availW = max(baseWidth - hPad * 2, 40)
+
+        let indices: [Int]
+        if pdfDisplayMode == .paged {
+            let clamped = max(0, min(pdfCurrentPage, doc.pageCount - 1))
+            indices = [clamped]
+        } else {
+            indices = Array(0..<doc.pageCount)
+        }
+
+        var y: CGFloat = vPad
+        for idx in indices {
+            guard let page = doc.page(at: idx) else { continue }
+            let box = page.bounds(for: .cropBox)
+            let rot = ((page.rotation % 360) + 360) % 360
+            let pageW = (rot == 90 || rot == 270) ? box.height : box.width
+            let pageH = (rot == 90 || rot == 270) ? box.width : box.height
+            let safeW = max(pageW, 1)
+            let safeH = max(pageH, 1)
+            let drawH = availW * (safeH / safeW)
+            let rect = CGRect(x: hPad, y: y, width: availW, height: drawH)
+            pdfPageRects.append((index: idx, baseRect: rect))
+            y += drawH + gap
+        }
+        pdfTotalBaseHeight = max(y - gap + vPad, 0)
+    }
+
+    private func effectiveBaseWidth() -> CGFloat {
+        guard bounds.width > 20 else { return max(bounds.width, 1) }
+        guard pdfDocument != nil else {
+            // 通常ノートは縮小（0.4x）時にも PKCanvasView が右端で切れないよう横幅を十分に確保する
+            let drawMaxX = canvasView.drawing.bounds.isNull ? 0 : canvasView.drawing.bounds.maxX
+            let minPlainW = max(bounds.width, 1200)
+            return max(minPlainW, drawMaxX + 160)
+        }
+        if let fixed = pdfCanonicalWidth, fixed > 100 {
+            return fixed
+        }
+        if bounds.width > 100 {
+            pdfCanonicalWidth = bounds.width
+            let captured = bounds.width
+            DispatchQueue.main.async { [weak self] in
+                self?.onCanonicalWidthEstablished?(captured)
+            }
+            return captured
+        }
+        return bounds.width
+    }
+
+    private func applyContentSizeAndUnderlay(forcePattern: Bool) {
+        guard bounds.width > 20 else { return }
+        let baseWidth = effectiveBaseWidth()
+        rebuildPDFPageRectsIfNeeded(baseWidth: baseWidth)
+
+        let fitZoom = (pdfDocument != nil) ? max(bounds.width / max(baseWidth, 1), 0.25) : 1.0
+        let minZoom = (pdfDocument != nil) ? max(fitZoom * 0.6, 0.25) : 0.4
+        let maxZoom = max(fitZoom * 4.0, 4.0)
+        if abs(canvasView.minimumZoomScale - minZoom) > 0.002 {
+            canvasView.minimumZoomScale = minZoom
+        }
+        if abs(canvasView.maximumZoomScale - maxZoom) > 0.01 {
+            canvasView.maximumZoomScale = maxZoom
+        }
+
+        // 分割線ドラッグ・端末回転時、PDF と手書きが一緒に縮尺するよう相対ズーム倍率を保つ
+        if pdfDocument != nil && abs(bounds.width - lastViewportWidth) > 0.5 {
+            let wasInitialized = lastViewportWidth > 20
+            let prevRatio = wasInitialized ? max(canvasView.zoomScale / max(lastFitZoom, 0.2), 0.6) : 1.0
+            let targetZoom = (abs(prevRatio - 1.0) <= 0.03) ? fitZoom : max(minZoom, min(maxZoom, fitZoom * prevRatio))
+            lastViewportWidth = bounds.width
+            lastFitZoom = fitZoom
+            if abs(canvasView.zoomScale - targetZoom) > 0.002 {
+                canvasView.zoomScale = targetZoom
+            }
+        } else if pdfDocument == nil {
+            lastViewportWidth = bounds.width
+            lastFitZoom = 1.0
+        }
+
+        let pdfMinHeight: CGFloat = (pdfDocument != nil) ? pdfTotalBaseHeight : 0
+        let baseHeight = max(max(canvasHeight, pdfMinHeight), bounds.height / max(fitZoom, 0.25))
+        let z = max(canvasView.zoomScale, 0.2)
+        let targetW = max(baseWidth * z, bounds.width)
+        let targetH = max(baseHeight * z, bounds.height)
+        let widthChanged = abs(baseWidth - lastBaseWidth) > 0.5
+        let heightChanged = abs(baseHeight - lastBaseHeight) > 0.5
+        if widthChanged || heightChanged || canvasView.contentSize.width < bounds.width - 0.5 {
+            lastBaseWidth = baseWidth
+            lastBaseHeight = baseHeight
+            let target = CGSize(width: targetW, height: targetH)
+            if abs(canvasView.contentSize.width - target.width) > 0.5 || abs(canvasView.contentSize.height - target.height) > 0.5 {
+                canvasView.contentSize = target
+            }
+        }
+        syncUnderlayLayout(forcePattern: forcePattern)
+    }
+
+    func ensureContentCoversViewportAfterZoom(forcePattern: Bool) {
+        let z = max(canvasView.zoomScale, 0.2)
+        let baseWidth = effectiveBaseWidth()
+        let pdfMinHeight: CGFloat = (pdfDocument != nil) ? pdfTotalBaseHeight : 0
+        let fitZoom = (pdfDocument != nil) ? max(bounds.width / max(baseWidth, 1), 0.25) : 1.0
+        let baseHeight = max(max(canvasHeight, pdfMinHeight), bounds.height / max(fitZoom, 0.25))
+        let targetW = max(baseWidth * z, bounds.width)
+        let targetH = max(baseHeight * z, bounds.height)
+        if abs(canvasView.contentSize.width - targetW) > 0.5 || abs(canvasView.contentSize.height - targetH) > 0.5 {
+            canvasView.contentSize = CGSize(width: targetW, height: targetH)
+        }
+        syncUnderlayLayout(forcePattern: forcePattern)
+    }
+
+    func syncUnderlayLayout(forcePattern: Bool) {
+        let z = max(canvasView.zoomScale, 0.2)
+        let baseWidth = effectiveBaseWidth()
+        rebuildPDFPageRectsIfNeeded(baseWidth: baseWidth)
+        let fitZoom = (pdfDocument != nil) ? max(bounds.width / max(baseWidth, 1), 0.25) : 1.0
+        let pdfMinHeight: CGFloat = (pdfDocument != nil) ? pdfTotalBaseHeight : 0
+        let baseHeight = max(max(canvasHeight, pdfMinHeight), bounds.height / max(fitZoom, 0.25))
+        let w = max(canvasView.contentSize.width, max(baseWidth * z, bounds.width))
+        let h = max(canvasView.contentSize.height, max(baseHeight * z, bounds.height))
+        let frame = CGRect(x: 0, y: 0, width: w, height: h)
+        if underlayView.frame != frame {
+            underlayView.frame = frame
+        }
+        if pdfContainerView.frame != underlayView.bounds {
+            pdfContainerView.frame = underlayView.bounds
+        }
+        canvasView.sendSubviewToBack(underlayView)
+        updatePattern(force: forcePattern)
+        layoutPDFPages(zoomScale: z, forceRender: forcePattern)
+        let screenshotBaseW = (pdfDocument != nil) ? baseWidth : max(bounds.width, 1)
+        layoutScreenshot(baseWidth: screenshotBaseW, zoomScale: z)
+    }
+
+    private func layoutPDFPages(zoomScale: CGFloat, forceRender: Bool) {
+        guard let doc = pdfDocument, !pdfPageRects.isEmpty else {
+            if !pdfPageViews.isEmpty { clearPDFViews() }
+            return
+        }
+        let visibleTop = canvasView.contentOffset.y - bounds.height * 0.8
+        let visibleBottom = canvasView.contentOffset.y + bounds.height * 1.8
+        let targetScale = min(UIScreen.main.scale * min(zoomScale, 2.5), 4.0)
+        let borderColor = (isDarkPaper ? UIColor(white: 0.28, alpha: 1) : UIColor(white: 0.84, alpha: 1)).cgColor
+
+        var activeIndices = Set<Int>()
+        for entry in pdfPageRects {
+            let scaled = CGRect(
+                x: entry.baseRect.minX * zoomScale,
+                y: entry.baseRect.minY * zoomScale,
+                width: entry.baseRect.width * zoomScale,
+                height: entry.baseRect.height * zoomScale
+            )
+            let isNear = (scaled.maxY >= visibleTop && scaled.minY <= visibleBottom)
+            if !isNear { continue }
+            activeIndices.insert(entry.index)
+
+            let iv: UIImageView
+            if let existing = pdfPageViews[entry.index] {
+                iv = existing
+            } else {
+                let created = UIImageView()
+                created.backgroundColor = .white
+                created.contentMode = .scaleToFill
+                created.layer.borderWidth = 1
+                created.layer.borderColor = borderColor
+                created.isUserInteractionEnabled = false
+                pdfContainerView.addSubview(created)
+                pdfPageViews[entry.index] = created
+                iv = created
+            }
+            if iv.frame != scaled {
+                iv.frame = scaled
+            }
+
+            let prevScale = pdfPageScales[entry.index] ?? 0
+            let needsRender = iv.image == nil || forceRender || abs(targetScale - prevScale) >= 0.4
+            if needsRender, let page = doc.page(at: entry.index) {
+                let aspect = entry.baseRect.height / max(entry.baseRect.width, 1)
+                let rawW = entry.baseRect.width * targetScale
+                let rawH = entry.baseRect.height * targetScale
+                let maxDim: CGFloat = 2400
+                let cappedW = max(min(rawW, maxDim), 100)
+                let cappedH = (rawW > maxDim) ? (cappedW * aspect) : max(min(rawH, maxDim), 100)
+                iv.image = page.thumbnail(of: CGSize(width: cappedW, height: cappedH), for: .cropBox)
+                pdfPageScales[entry.index] = targetScale
+            }
+        }
+
+        // 遠く離れたページはメモリ節約のため解放（連続スクロールで大量ページでも軽い）
+        if pdfDisplayMode == .continuous {
+            for (idx, iv) in pdfPageViews where !activeIndices.contains(idx) {
+                iv.removeFromSuperview()
+                pdfPageViews[idx] = nil
+                pdfPageScales[idx] = nil
+            }
+        }
+    }
+
+    private func layoutScreenshot(baseWidth: CGFloat, zoomScale: CGFloat) {
+        guard let image = screenshot, image.size.width > 0, image.size.height > 0 else {
+            screenshotView.frame = .zero
+            return
+        }
+        let padding: CGFloat = 16
+        let availableWidth = max(baseWidth - padding * 2, 40)
+        let scale = min(1, availableWidth / image.size.width)
+        let width = image.size.width * scale
+        let height = image.size.height * scale
+        screenshotView.frame = CGRect(
+            x: (baseWidth - width) / 2 * zoomScale,
+            y: padding * zoomScale,
+            width: width * zoomScale,
+            height: height * zoomScale
+        )
+    }
+}
+
+// MARK: - ノート間ベクター手書きクリップボード
+
+final class StrokeClipboard {
+    static let shared = StrokeClipboard()
+    private(set) var strokes: [PKStroke] = []
+    private(set) var sourceBounds: CGRect = .zero
+
+    var hasContent: Bool { !strokes.isEmpty }
+
+    func copy(strokes: [PKStroke], bounds: CGRect) {
+        guard !strokes.isEmpty, !bounds.isNull, !bounds.isEmpty else { return }
+        self.strokes = strokes
+        self.sourceBounds = bounds
+    }
+
+    static func copyAll(from drawing: PKDrawing) -> Int {
+        let strokes = drawing.strokes
+        let bounds = drawing.bounds
+        guard !strokes.isEmpty, !bounds.isNull, !bounds.isEmpty else { return 0 }
+        shared.copy(strokes: strokes, bounds: bounds)
+        return strokes.count
+    }
+
+    /// モノクロ（無彩色）の白⇄黒のみを反転し、青・赤・緑などのカラー線はそのまま残す
+    static func flipMonochromeStrokes(_ strokes: [PKStroke], onlyWhiteToBlack: Bool = false) -> [PKStroke] {
+        return strokes.map { stroke in
+            let col = stroke.ink.color
+            var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            if col.getHue(&h, saturation: &s, brightness: &b, alpha: &a) {
+                if s < 0.16 && b > 0.80 {
+                    var copy = stroke
+                    copy.ink = PKInk(stroke.ink.inkType, color: UIColor(white: 0.05, alpha: a))
+                    return copy
+                } else if !onlyWhiteToBlack && s < 0.16 && b < 0.22 {
+                    var copy = stroke
+                    copy.ink = PKInk(stroke.ink.inkType, color: UIColor(white: 0.96, alpha: a))
+                    return copy
+                }
+            } else {
+                var w: CGFloat = 0, wa: CGFloat = 0
+                if col.getWhite(&w, alpha: &wa) {
+                    if w > 0.80 {
+                        var copy = stroke
+                        copy.ink = PKInk(stroke.ink.inkType, color: UIColor(white: 0.05, alpha: wa))
+                        return copy
+                    } else if !onlyWhiteToBlack && w < 0.22 {
+                        var copy = stroke
+                        copy.ink = PKInk(stroke.ink.inkType, color: UIColor(white: 0.96, alpha: wa))
+                        return copy
+                    }
+                }
+            }
+            return stroke
+        }
+    }
+}
+
+// MARK: - 投げ縄リサイズ・移動・範囲指定貼付オーバーレイ（120Hz GPU プレビュー、確定時に1回だけ PKStroke 変換）
+
+final class StrokeTransformOverlayView: UIView {
+    enum Phase {
+        case idle
+        case marquee(start: CGPoint, current: CGPoint)
+        case selected
+    }
+
+    enum DragHandle {
+        case none
+        case move
+        case topLeft
+        case topRight
+        case bottomLeft
+        case bottomRight
+    }
+
+    weak var canvasView: PKCanvasView?
+    var onCommitDrawing: ((PKDrawing) -> Void)?
+    var onExitRequest: (() -> Void)?
+    var onClipboardUpdated: (() -> Void)?
+
+    private var phase: Phase = .idle
+    private var isPlacingPaste: Bool = false
+    private var activeHandle: DragHandle = .none
+    private var dragStartPoint: CGPoint = .zero
+    private var dragStartRect: CGRect = .zero
+    private var isPinching: Bool = false
+    private var pinchStartRect: CGRect = .zero
+    private var pinchStartMidBase: CGPoint = .zero
+
+    private var originalDrawing: PKDrawing?
+    private var unselectedStrokes: [PKStroke] = []
+    private var selectedStrokes: [PKStroke] = []
+    private var originalBounds: CGRect = .zero
+    private var currentBaseRect: CGRect = .zero
+    private let previewPad: CGFloat = 10
+
+    private let previewImageView = UIImageView()
+    private let marqueeLayer = CAShapeLayer()
+    private let selectionBorderLayer = CAShapeLayer()
+    private let handleViews: [UIView] = (0..<4).map { _ in UIView() }
+    private let hintPill = UIView()
+    private let hintLabel = UILabel()
+    private let selectAllButton = UIButton(type: .system)
+    private let pasteButton = UIButton(type: .system)
+    private let exitButton = UIButton(type: .system)
+    private let actionBar = UIView()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        clipsToBounds = true
+
+        previewImageView.contentMode = .scaleToFill
+        previewImageView.isUserInteractionEnabled = false
+        previewImageView.isHidden = true
+        addSubview(previewImageView)
+
+        marqueeLayer.fillColor = UIColor.systemBlue.withAlphaComponent(0.10).cgColor
+        marqueeLayer.strokeColor = UIColor.systemBlue.cgColor
+        marqueeLayer.lineWidth = 1.8
+        marqueeLayer.lineDashPattern = [6, 4]
+        marqueeLayer.isHidden = true
+        layer.addSublayer(marqueeLayer)
+
+        selectionBorderLayer.fillColor = UIColor.systemBlue.withAlphaComponent(0.05).cgColor
+        selectionBorderLayer.strokeColor = UIColor.systemBlue.cgColor
+        selectionBorderLayer.lineWidth = 2.0
+        selectionBorderLayer.lineDashPattern = [7, 4]
+        selectionBorderLayer.isHidden = true
+        layer.addSublayer(selectionBorderLayer)
+
+        for hv in handleViews {
+            hv.frame = CGRect(x: 0, y: 0, width: 22, height: 22)
+            hv.backgroundColor = .white
+            hv.layer.cornerRadius = 11
+            hv.layer.borderColor = UIColor.systemBlue.cgColor
+            hv.layer.borderWidth = 2.5
+            hv.layer.shadowColor = UIColor.black.cgColor
+            hv.layer.shadowOpacity = 0.22
+            hv.layer.shadowRadius = 3
+            hv.layer.shadowOffset = CGSize(width: 0, height: 1)
+            hv.isUserInteractionEnabled = false
+            hv.isHidden = true
+            addSubview(hv)
+        }
+
+        setupHintPill()
+        setupActionBar()
+
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        pan.maximumNumberOfTouches = 1
+        pan.delegate = self
+        addGestureRecognizer(pan)
+
+        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
+        pinch.delegate = self
+        addGestureRecognizer(pinch)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func setupHintPill() {
+        hintPill.backgroundColor = UIColor.secondarySystemBackground.withAlphaComponent(0.95)
+        hintPill.layer.cornerRadius = 18
+        hintPill.layer.borderColor = UIColor.separator.cgColor
+        hintPill.layer.borderWidth = 0.5
+        hintPill.layer.shadowColor = UIColor.black.cgColor
+        hintPill.layer.shadowOpacity = 0.14
+        hintPill.layer.shadowRadius = 6
+        hintPill.layer.shadowOffset = CGSize(width: 0, height: 2)
+
+        hintLabel.text = "囲んで選択"
+        hintLabel.font = .systemFont(ofSize: 12, weight: .semibold)
+        hintLabel.textColor = .label
+
+        selectAllButton.setTitle("全選択", for: .normal)
+        selectAllButton.titleLabel?.font = .systemFont(ofSize: 12, weight: .bold)
+        selectAllButton.setTitleColor(.label, for: .normal)
+        selectAllButton.backgroundColor = .tertiarySystemFill
+        selectAllButton.layer.cornerRadius = 8
+        selectAllButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 9, bottom: 5, right: 9)
+        selectAllButton.addTarget(self, action: #selector(tapSelectAll), for: .touchUpInside)
+
+        pasteButton.setTitle("貼付", for: .normal)
+        pasteButton.titleLabel?.font = .systemFont(ofSize: 12, weight: .bold)
+        pasteButton.setTitleColor(.white, for: .normal)
+        pasteButton.backgroundColor = .systemGreen
+        pasteButton.layer.cornerRadius = 8
+        pasteButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
+        pasteButton.addTarget(self, action: #selector(tapPasteMode), for: .touchUpInside)
+        pasteButton.isHidden = !StrokeClipboard.shared.hasContent
+
+        exitButton.setTitle("完了", for: .normal)
+        exitButton.titleLabel?.font = .systemFont(ofSize: 12, weight: .bold)
+        exitButton.addTarget(self, action: #selector(tapExit), for: .touchUpInside)
+
+        let stack = UIStackView(arrangedSubviews: [hintLabel, selectAllButton, pasteButton, exitButton])
+        stack.axis = .horizontal
+        stack.spacing = 8
+        stack.alignment = .center
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        hintPill.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: hintPill.leadingAnchor, constant: 12),
+            stack.trailingAnchor.constraint(equalTo: hintPill.trailingAnchor, constant: -12),
+            stack.topAnchor.constraint(equalTo: hintPill.topAnchor, constant: 6),
+            stack.bottomAnchor.constraint(equalTo: hintPill.bottomAnchor, constant: -6)
+        ])
+        addSubview(hintPill)
+    }
+
+    private func setupActionBar() {
+        actionBar.backgroundColor = UIColor.secondarySystemBackground.withAlphaComponent(0.97)
+        actionBar.layer.cornerRadius = 14
+        actionBar.layer.borderColor = UIColor.separator.cgColor
+        actionBar.layer.borderWidth = 0.5
+        actionBar.layer.shadowColor = UIColor.black.cgColor
+        actionBar.layer.shadowOpacity = 0.2
+        actionBar.layer.shadowRadius = 8
+        actionBar.layer.shadowOffset = CGSize(width: 0, height: 3)
+        actionBar.isHidden = true
+
+        let copyBtn = makeBarButton(title: "コピー", color: .systemGreen, bg: UIColor.systemGreen.withAlphaComponent(0.14), action: #selector(tapCopy))
+        let invertBtn = makeBarButton(title: "白⇄黒", color: .label, bg: .tertiarySystemFill, action: #selector(tapFlipInk))
+        let shrinkBtn = makeBarButton(title: "−", color: .label, bg: .tertiarySystemFill, action: #selector(tapShrink))
+        let growBtn = makeBarButton(title: "＋", color: .label, bg: .tertiarySystemFill, action: #selector(tapGrow))
+        let deleteBtn = makeBarButton(title: "削除", color: .systemRed, bg: UIColor.systemRed.withAlphaComponent(0.12), action: #selector(tapDelete))
+        let cancelBtn = makeBarButton(title: "取消", color: .label, bg: .tertiarySystemFill, action: #selector(tapCancel))
+        let doneBtn = makeBarButton(title: "確定", color: .white, bg: .systemBlue, action: #selector(tapCommit))
+
+        let stack = UIStackView(arrangedSubviews: [copyBtn, invertBtn, shrinkBtn, growBtn, deleteBtn, cancelBtn, doneBtn])
+        stack.axis = .horizontal
+        stack.spacing = 5
+        stack.alignment = .center
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        actionBar.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: actionBar.leadingAnchor, constant: 7),
+            stack.trailingAnchor.constraint(equalTo: actionBar.trailingAnchor, constant: -7),
+            stack.topAnchor.constraint(equalTo: actionBar.topAnchor, constant: 6),
+            stack.bottomAnchor.constraint(equalTo: actionBar.bottomAnchor, constant: -6)
+        ])
+        addSubview(actionBar)
+    }
+
+    private func makeBarButton(title: String, color: UIColor, bg: UIColor, action: Selector) -> UIButton {
+        let btn = UIButton(type: .system)
+        btn.setTitle(title, for: .normal)
+        btn.setTitleColor(color, for: .normal)
+        btn.titleLabel?.font = .systemFont(ofSize: 12, weight: .bold)
+        btn.backgroundColor = bg
+        btn.layer.cornerRadius = 8
+        btn.contentEdgeInsets = UIEdgeInsets(top: 6, left: 8, bottom: 6, right: 8)
+        btn.addTarget(self, action: action, for: .touchUpInside)
+        return btn
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let pillSize = hintPill.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+        hintPill.frame = CGRect(
+            x: max(8, (bounds.width - pillSize.width) / 2),
+            y: 12,
+            width: pillSize.width,
+            height: max(pillSize.height, 36)
+        )
+        if case .selected = phase {
+            updateSelectionVisuals()
+        }
+    }
+
+    func resetToIdle(message: String? = nil) {
+        phase = .idle
+        isPlacingPaste = false
+        activeHandle = .none
+        isPinching = false
+        originalDrawing = nil
+        unselectedStrokes = []
+        selectedStrokes = []
+        previewImageView.image = nil
+        previewImageView.isHidden = true
+        marqueeLayer.isHidden = true
+        selectionBorderLayer.isHidden = true
+        for hv in handleViews { hv.isHidden = true }
+        actionBar.isHidden = true
+        hintPill.isHidden = false
+        hintLabel.text = message ?? "囲んで選択"
+        updatePasteButtonUI()
+        setNeedsLayout()
+    }
+
+    private func updatePasteButtonUI() {
+        let hasCopy = StrokeClipboard.shared.hasContent
+        pasteButton.isHidden = !hasCopy
+        if isPlacingPaste {
+            pasteButton.setTitle("指定中", for: .normal)
+            pasteButton.backgroundColor = .systemOrange
+            marqueeLayer.fillColor = UIColor.systemGreen.withAlphaComponent(0.12).cgColor
+            marqueeLayer.strokeColor = UIColor.systemGreen.cgColor
+        } else {
+            pasteButton.setTitle("貼付", for: .normal)
+            pasteButton.backgroundColor = .systemGreen
+            marqueeLayer.fillColor = UIColor.systemBlue.withAlphaComponent(0.10).cgColor
+            marqueeLayer.strokeColor = UIColor.systemBlue.cgColor
+        }
+    }
+
+    func commitIfNeeded() {
+        if case .selected = phase {
+            commitSelection()
+        } else {
+            resetToIdle()
+        }
+    }
+
+    func restoreOriginalIfNeeded() {
+        if case .selected = phase, let orig = originalDrawing {
+            canvasView?.drawing = orig
+        }
+        resetToIdle()
+    }
+
+    private func screenToBase(_ pt: CGPoint) -> CGPoint {
+        guard let cv = canvasView else { return pt }
+        let z = max(cv.zoomScale, 0.2)
+        return CGPoint(
+            x: (pt.x + cv.contentOffset.x) / z,
+            y: (pt.y + cv.contentOffset.y) / z
+        )
+    }
+
+    private func baseRectToScreen(_ r: CGRect) -> CGRect {
+        guard let cv = canvasView else { return r }
+        let z = max(cv.zoomScale, 0.2)
+        return CGRect(
+            x: r.minX * z - cv.contentOffset.x,
+            y: r.minY * z - cv.contentOffset.y,
+            width: r.width * z,
+            height: r.height * z
+        )
+    }
+
+    private func hitTestHandle(at pt: CGPoint) -> DragHandle {
+        guard case .selected = phase else { return .none }
+        let sr = baseRectToScreen(currentBaseRect)
+        let corners: [(DragHandle, CGPoint)] = [
+            (.topLeft, CGPoint(x: sr.minX, y: sr.minY)),
+            (.topRight, CGPoint(x: sr.maxX, y: sr.minY)),
+            (.bottomLeft, CGPoint(x: sr.minX, y: sr.maxY)),
+            (.bottomRight, CGPoint(x: sr.maxX, y: sr.maxY))
+        ]
+        for (h, c) in corners {
+            if hypot(pt.x - c.x, pt.y - c.y) <= 28 {
+                return h
+            }
+        }
+        if sr.insetBy(dx: -16, dy: -16).contains(pt) {
+            return .move
+        }
+        return .none
+    }
+
+    @objc private func handlePan(_ gr: UIPanGestureRecognizer) {
+        if isPinching { return }
+        let pt = gr.location(in: self)
+        switch gr.state {
+        case .began:
+            if case .selected = phase {
+                let h = hitTestHandle(at: pt)
+                if h != .none {
+                    activeHandle = h
+                    dragStartPoint = screenToBase(pt)
+                    dragStartRect = currentBaseRect
+                    return
+                }
+                // 選択枠の外側をドラッグ → 今の変形を確定して新しく囲み直す
+                commitSelection()
+            }
+            phase = .marquee(start: pt, current: pt)
+            updateMarqueeVisual(start: pt, current: pt)
+
+        case .changed:
+            switch phase {
+            case .marquee(let start, _):
+                phase = .marquee(start: start, current: pt)
+                updateMarqueeVisual(start: start, current: pt)
+            case .selected:
+                applyDrag(to: screenToBase(pt))
+            case .idle:
+                break
+            }
+
+        case .ended, .cancelled:
+            switch phase {
+            case .marquee(let start, _):
+                marqueeLayer.isHidden = true
+                let rect = CGRect(
+                    x: min(start.x, pt.x),
+                    y: min(start.y, pt.y),
+                    width: abs(pt.x - start.x),
+                    height: abs(pt.y - start.y)
+                )
+                if rect.width >= 10 && rect.height >= 10 {
+                    if isPlacingPaste {
+                        beginPastePlacement(screenRect: rect)
+                    } else {
+                        beginSelection(screenRect: rect)
+                    }
+                } else {
+                    phase = .idle
+                }
+            case .selected:
+                activeHandle = .none
+            case .idle:
+                break
+            }
+        default:
+            break
+        }
+    }
+
+    private func updateMarqueeVisual(start: CGPoint, current: CGPoint) {
+        let r = CGRect(
+            x: min(start.x, current.x),
+            y: min(start.y, current.y),
+            width: abs(current.x - start.x),
+            height: abs(current.y - start.y)
+        )
+        marqueeLayer.path = UIBezierPath(roundedRect: r, cornerRadius: 6).cgPath
+        marqueeLayer.isHidden = false
+    }
+
+    private func beginSelection(screenRect: CGRect) {
+        guard let cv = canvasView else { return }
+        let p1 = screenToBase(CGPoint(x: screenRect.minX, y: screenRect.minY))
+        let p2 = screenToBase(CGPoint(x: screenRect.maxX, y: screenRect.maxY))
+        let selBaseRect = CGRect(
+            x: min(p1.x, p2.x),
+            y: min(p1.y, p2.y),
+            width: abs(p2.x - p1.x),
+            height: abs(p2.y - p1.y)
+        )
+
+        let full = cv.drawing
+        var picked: [PKStroke] = []
+        var kept: [PKStroke] = []
+        for s in full.strokes {
+            if s.renderBounds.intersects(selBaseRect) {
+                picked.append(s)
+            } else {
+                kept.append(s)
+            }
+        }
+        guard !picked.isEmpty else {
+            hintLabel.text = "その範囲に線がありません"
+            phase = .idle
+            return
+        }
+
+        let pickedDrawing = PKDrawing(strokes: picked)
+        let unionBounds = pickedDrawing.bounds
+        guard !unionBounds.isNull, !unionBounds.isEmpty else {
+            phase = .idle
+            return
+        }
+
+        originalDrawing = full
+        selectedStrokes = picked
+        unselectedStrokes = kept
+        originalBounds = unionBounds
+        currentBaseRect = unionBounds
+
+        let padded = unionBounds.insetBy(dx: -previewPad, dy: -previewPad)
+        let renderScale = min(UIScreen.main.scale * max(cv.zoomScale, 1.0) * 1.5, 4.0)
+        var rendered: UIImage?
+        cv.traitCollection.performAsCurrent {
+            rendered = pickedDrawing.image(from: padded, scale: renderScale)
+        }
+        previewImageView.image = rendered
+        previewImageView.isHidden = false
+
+        // 編集中は選択した線だけキャンバス側から隠す（確定で一括反映）
+        cv.drawing = PKDrawing(strokes: kept)
+
+        phase = .selected
+        hintPill.isHidden = true
+        updateSelectionVisuals()
+    }
+
+    private func applyDrag(to curBase: CGPoint) {
+        let dx = curBase.x - dragStartPoint.x
+        let dy = curBase.y - dragStartPoint.y
+        let minSize: CGFloat = 18
+
+        switch activeHandle {
+        case .move:
+            currentBaseRect = dragStartRect.offsetBy(dx: dx, dy: dy)
+
+        case .bottomRight:
+            let anchor = CGPoint(x: dragStartRect.minX, y: dragStartRect.minY)
+            let scale = uniformScale(
+                newW: curBase.x - anchor.x,
+                newH: curBase.y - anchor.y,
+                baseW: dragStartRect.width,
+                baseH: dragStartRect.height,
+                minSize: minSize
+            )
+            currentBaseRect = CGRect(
+                x: anchor.x,
+                y: anchor.y,
+                width: dragStartRect.width * scale,
+                height: dragStartRect.height * scale
+            )
+
+        case .bottomLeft:
+            let anchor = CGPoint(x: dragStartRect.maxX, y: dragStartRect.minY)
+            let scale = uniformScale(
+                newW: anchor.x - curBase.x,
+                newH: curBase.y - anchor.y,
+                baseW: dragStartRect.width,
+                baseH: dragStartRect.height,
+                minSize: minSize
+            )
+            let w = dragStartRect.width * scale
+            let h = dragStartRect.height * scale
+            currentBaseRect = CGRect(x: anchor.x - w, y: anchor.y, width: w, height: h)
+
+        case .topRight:
+            let anchor = CGPoint(x: dragStartRect.minX, y: dragStartRect.maxY)
+            let scale = uniformScale(
+                newW: curBase.x - anchor.x,
+                newH: anchor.y - curBase.y,
+                baseW: dragStartRect.width,
+                baseH: dragStartRect.height,
+                minSize: minSize
+            )
+            let w = dragStartRect.width * scale
+            let h = dragStartRect.height * scale
+            currentBaseRect = CGRect(x: anchor.x, y: anchor.y - h, width: w, height: h)
+
+        case .topLeft:
+            let anchor = CGPoint(x: dragStartRect.maxX, y: dragStartRect.maxY)
+            let scale = uniformScale(
+                newW: anchor.x - curBase.x,
+                newH: anchor.y - curBase.y,
+                baseW: dragStartRect.width,
+                baseH: dragStartRect.height,
+                minSize: minSize
+            )
+            let w = dragStartRect.width * scale
+            let h = dragStartRect.height * scale
+            currentBaseRect = CGRect(x: anchor.x - w, y: anchor.y - h, width: w, height: h)
+
+        case .none:
+            return
+        }
+        updateSelectionVisuals()
+    }
+
+    private func uniformScale(newW: CGFloat, newH: CGFloat, baseW: CGFloat, baseH: CGFloat, minSize: CGFloat) -> CGFloat {
+        let sx = max(newW, minSize) / max(baseW, 1)
+        let sy = max(newH, minSize) / max(baseH, 1)
+        let chosen = abs(sx - 1) >= abs(sy - 1) ? sx : sy
+        let minScale = max(minSize / max(min(baseW, baseH), 1), 0.12)
+        return max(minScale, min(chosen, 8.0))
+    }
+
+    private func updateSelectionVisuals() {
+        let sr = baseRectToScreen(currentBaseRect)
+        let sx = currentBaseRect.width / max(originalBounds.width, 0.001)
+        let sy = currentBaseRect.height / max(originalBounds.height, 0.001)
+        let z = max(canvasView?.zoomScale ?? 1.0, 0.2)
+        let padX = previewPad * sx * z
+        let padY = previewPad * sy * z
+
+        previewImageView.frame = CGRect(
+            x: sr.minX - padX,
+            y: sr.minY - padY,
+            width: sr.width + padX * 2,
+            height: sr.height + padY * 2
+        )
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        selectionBorderLayer.path = UIBezierPath(roundedRect: sr.insetBy(dx: -4, dy: -4), cornerRadius: 6).cgPath
+        selectionBorderLayer.isHidden = false
+        CATransaction.commit()
+
+        let pts = [
+            CGPoint(x: sr.minX - 4, y: sr.minY - 4),
+            CGPoint(x: sr.maxX + 4, y: sr.minY - 4),
+            CGPoint(x: sr.minX - 4, y: sr.maxY + 4),
+            CGPoint(x: sr.maxX + 4, y: sr.maxY + 4)
+        ]
+        for (i, hv) in handleViews.enumerated() {
+            hv.center = pts[i]
+            hv.isHidden = false
+        }
+
+        let barSize = actionBar.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+        var barY = sr.minY - barSize.height - 18
+        if barY < 10 {
+            barY = sr.maxY + 18
+        }
+        if barY + barSize.height > bounds.height - 10 {
+            barY = max(10, bounds.height - barSize.height - 10)
+        }
+        let barX = max(8, min(sr.midX - barSize.width / 2, bounds.width - barSize.width - 8))
+        actionBar.frame = CGRect(x: barX, y: barY, width: barSize.width, height: max(barSize.height, 40))
+        actionBar.isHidden = false
+    }
+
+    private func scaleSelection(factor: CGFloat) {
+        guard case .selected = phase else { return }
+        let cx = currentBaseRect.midX
+        let cy = currentBaseRect.midY
+        let newW = max(20, min(currentBaseRect.width * factor, originalBounds.width * 8.0))
+        let ratio = newW / max(currentBaseRect.width, 0.001)
+        let newH = currentBaseRect.height * ratio
+        currentBaseRect = CGRect(x: cx - newW / 2, y: cy - newH / 2, width: newW, height: newH)
+        updateSelectionVisuals()
+    }
+
+    private func commitSelection() {
+        guard let cv = canvasView else { return }
+        let b = originalBounds
+        let d = currentBaseRect
+        let sx = d.width / max(b.width, 0.001)
+        let sy = d.height / max(b.height, 0.001)
+        let t = CGAffineTransform(translationX: -b.minX, y: -b.minY)
+            .concatenating(CGAffineTransform(scaleX: sx, y: sy))
+            .concatenating(CGAffineTransform(translationX: d.minX, y: d.minY))
+
+        var updated = unselectedStrokes
+        for stroke in selectedStrokes {
+            var s = stroke
+            s.transform = s.transform.concatenating(t)
+            updated.append(s)
+        }
+        let finalDrawing = PKDrawing(strokes: updated)
+        let prev = originalDrawing ?? cv.drawing
+        CanvasController.applyDrawingWithUndo(
+            finalDrawing,
+            previousDrawing: prev,
+            on: cv,
+            actionName: "範囲選択・貼付",
+            onChange: onCommitDrawing
+        )
+        resetToIdle()
+    }
+
+    @objc private func handlePinch(_ gr: UIPinchGestureRecognizer) {
+        guard case .selected = phase else { return }
+        let midBase = screenToBase(gr.location(in: self))
+
+        switch gr.state {
+        case .began:
+            isPinching = true
+            activeHandle = .none
+            pinchStartRect = currentBaseRect
+            pinchStartMidBase = midBase
+
+        case .changed:
+            guard isPinching, originalBounds.width > 0.001, originalBounds.height > 0.001 else { return }
+            let rawW = pinchStartRect.width * gr.scale
+            let minW = max(18, originalBounds.width * 0.12)
+            let maxW = max(minW, originalBounds.width * 8.0)
+            let clampedW = max(minW, min(rawW, maxW))
+            let ratio = clampedW / max(pinchStartRect.width, 0.001)
+            let newW = pinchStartRect.width * ratio
+            let newH = pinchStartRect.height * ratio
+
+            // 2本指の中点の移動にも追従（ピンチ拡大縮小＋位置合わせが同時にできる）
+            let dx = midBase.x - pinchStartMidBase.x
+            let dy = midBase.y - pinchStartMidBase.y
+            let cx = pinchStartRect.midX + dx
+            let cy = pinchStartRect.midY + dy
+            currentBaseRect = CGRect(x: cx - newW / 2, y: cy - newH / 2, width: newW, height: newH)
+            updateSelectionVisuals()
+
+        case .ended, .cancelled, .failed:
+            isPinching = false
+
+        default:
+            break
+        }
+    }
+
+    private func beginPastePlacement(screenRect: CGRect) {
+        guard let cv = canvasView, StrokeClipboard.shared.hasContent else {
+            resetToIdle(message: "コピー中の線がありません")
+            return
+        }
+        let p1 = screenToBase(CGPoint(x: screenRect.minX, y: screenRect.minY))
+        let p2 = screenToBase(CGPoint(x: screenRect.maxX, y: screenRect.maxY))
+        let targetBaseRect = CGRect(
+            x: min(p1.x, p2.x),
+            y: min(p1.y, p2.y),
+            width: max(abs(p2.x - p1.x), 18),
+            height: max(abs(p2.y - p1.y), 18)
+        )
+
+        var copied = StrokeClipboard.shared.strokes
+        let srcBounds = StrokeClipboard.shared.sourceBounds
+        guard !copied.isEmpty, !srcBounds.isNull, !srcBounds.isEmpty else {
+            resetToIdle()
+            return
+        }
+
+        // 白背景（PDF・ライトモード）に白インクを貼ると消えてしまうため自動で黒インクへ変換
+        if cv.traitCollection.userInterfaceStyle == .light {
+            copied = StrokeClipboard.flipMonochromeStrokes(copied, onlyWhiteToBlack: true)
+        }
+
+        // 指定した枠内に縦横比を保って中央フィット
+        let scale = min(
+            targetBaseRect.width / max(srcBounds.width, 0.001),
+            targetBaseRect.height / max(srcBounds.height, 0.001)
+        )
+        let fitW = srcBounds.width * scale
+        let fitH = srcBounds.height * scale
+        let fitRect = CGRect(
+            x: targetBaseRect.midX - fitW / 2,
+            y: targetBaseRect.midY - fitH / 2,
+            width: fitW,
+            height: fitH
+        )
+
+        let full = cv.drawing
+        originalDrawing = full
+        unselectedStrokes = full.strokes
+        selectedStrokes = copied
+        originalBounds = srcBounds
+        currentBaseRect = fitRect
+        isPlacingPaste = false
+        updatePasteButtonUI()
+
+        let pickedDrawing = PKDrawing(strokes: copied)
+        let padded = srcBounds.insetBy(dx: -previewPad, dy: -previewPad)
+        let renderScale = min(UIScreen.main.scale * max(cv.zoomScale, 1.0) * 1.5, 4.0)
+        var rendered: UIImage?
+        cv.traitCollection.performAsCurrent {
+            rendered = pickedDrawing.image(from: padded, scale: renderScale)
+        }
+        previewImageView.image = rendered
+        previewImageView.isHidden = false
+
+        phase = .selected
+        hintPill.isHidden = true
+        updateSelectionVisuals()
+    }
+
+    func enterPasteMode() {
+        guard StrokeClipboard.shared.hasContent else {
+            resetToIdle(message: "先に「全コピー」を押してください")
+            return
+        }
+        if case .selected = phase {
+            commitSelection()
+        }
+        isPlacingPaste = true
+        hintPill.isHidden = false
+        hintLabel.text = "貼る範囲をドラッグ"
+        updatePasteButtonUI()
+        setNeedsLayout()
+    }
+
+    private func renderPreviewImage(for strokes: [PKStroke], bounds: CGRect, on cv: PKCanvasView) {
+        let pickedDrawing = PKDrawing(strokes: strokes)
+        let padded = bounds.insetBy(dx: -previewPad, dy: -previewPad)
+        let renderScale = min(UIScreen.main.scale * max(cv.zoomScale, 1.0) * 1.5, 4.0)
+        var rendered: UIImage?
+        cv.traitCollection.performAsCurrent {
+            rendered = pickedDrawing.image(from: padded, scale: renderScale)
+        }
+        previewImageView.image = rendered
+        previewImageView.isHidden = false
+    }
+
+    @objc private func tapSelectAll() {
+        guard let cv = canvasView else { return }
+        let full = cv.drawing
+        let allStrokes = full.strokes
+        let unionBounds = full.bounds
+        guard !allStrokes.isEmpty, !unionBounds.isNull, !unionBounds.isEmpty else {
+            hintLabel.text = "このノートに線がありません"
+            setNeedsLayout()
+            return
+        }
+        isPlacingPaste = false
+        updatePasteButtonUI()
+        originalDrawing = full
+        selectedStrokes = allStrokes
+        unselectedStrokes = []
+        originalBounds = unionBounds
+        currentBaseRect = unionBounds
+        renderPreviewImage(for: allStrokes, bounds: unionBounds, on: cv)
+        cv.drawing = PKDrawing()
+        phase = .selected
+        hintPill.isHidden = true
+        updateSelectionVisuals()
+    }
+
+    @objc private func tapFlipInk() {
+        guard case .selected = phase, let cv = canvasView, !selectedStrokes.isEmpty else { return }
+        selectedStrokes = StrokeClipboard.flipMonochromeStrokes(selectedStrokes, onlyWhiteToBlack: false)
+        renderPreviewImage(for: selectedStrokes, bounds: originalBounds, on: cv)
+    }
+
+    @objc private func tapPasteMode() {
+        guard StrokeClipboard.shared.hasContent else { return }
+        isPlacingPaste.toggle()
+        hintLabel.text = isPlacingPaste ? "貼る範囲をドラッグ" : "囲んで選択"
+        updatePasteButtonUI()
+        setNeedsLayout()
+    }
+
+    @objc private func tapCopy() {
+        guard case .selected = phase, !selectedStrokes.isEmpty else { return }
+        StrokeClipboard.shared.copy(strokes: selectedStrokes, bounds: originalBounds)
+        onClipboardUpdated?()
+        // 元の位置の線はそのまま残し、コピー完了メッセージを表示してすぐ貼付できる状態へ
+        restoreOriginalIfNeeded()
+        hintLabel.text = "コピー完了！ 貼る先で「貼付」"
+        updatePasteButtonUI()
+        setNeedsLayout()
+    }
+
+    @objc private func tapShrink() { scaleSelection(factor: 0.85) }
+    @objc private func tapGrow() { scaleSelection(factor: 1.15) }
+
+    @objc private func tapDelete() {
+        guard let cv = canvasView else { return }
+        let finalDrawing = PKDrawing(strokes: unselectedStrokes)
+        let prev = originalDrawing ?? cv.drawing
+        CanvasController.applyDrawingWithUndo(
+            finalDrawing,
+            previousDrawing: prev,
+            on: cv,
+            actionName: "削除",
+            onChange: onCommitDrawing
+        )
+        resetToIdle()
+    }
+
+    @objc private func tapCancel() { restoreOriginalIfNeeded() }
+    @objc private func tapCommit() { commitSelection() }
+    @objc private func tapExit() { onExitRequest?() }
+}
+
+extension StrokeTransformOverlayView: UIGestureRecognizerDelegate {
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        var v = touch.view
+        while let cur = v, cur !== self {
+            if cur is UIControl || cur === hintPill || cur === actionBar {
+                return false
+            }
+            v = cur.superview
+        }
+        return true
+    }
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer is UIPinchGestureRecognizer {
+            if case .selected = phase { return true }
+            return false
+        }
+        return true
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        return false
+    }
+}
+
+// MARK: - 計算ノート（スプリット側）
+
+struct NoteCanvasRepresentable: UIViewRepresentable {
+    let noteID: UUID
+    let initialDrawing: PKDrawing
+    let paperStyle: PaperStyle
+    let isDarkPaper: Bool
+    let canvasHeight: CGFloat
+    let screenshot: UIImage?
+    let pdfDocument: PDFDocument?
+    let pdfDisplayMode: PDFDisplayMode
+    let pdfCurrentPage: Int
+    let pdfCanonicalWidth: CGFloat?
+    let drawingPolicy: PKCanvasViewDrawingPolicy
+    var topContentInset: CGFloat = 0
+    let isTransformMode: Bool
+    let pasteRequestToken: Int
+    let controller: CanvasController
+    let onDrawingChange: (PKDrawing) -> Void
+    let onExitTransform: () -> Void
+    let onClipboardUpdated: () -> Void
+    let onCanonicalWidthEstablished: (CGFloat) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeUIView(context: Context) -> NoteCanvasHostView {
+        let host = NoteCanvasHostView(frame: .zero)
+        let canvas = host.canvasView
+
+        host.isDarkPaper = isDarkPaper
+        canvas.drawingPolicy = drawingPolicy
+        canvas.drawing = initialDrawing
+        canvas.delegate = context.coordinator
+
+        host.paperStyle = paperStyle
+        host.screenshot = screenshot
+        host.pdfDisplayMode = pdfDisplayMode
+        host.pdfCurrentPage = pdfCurrentPage
+        host.pdfCanonicalWidth = pdfCanonicalWidth
+        host.onCanonicalWidthEstablished = { [weak coordinator = context.coordinator] w in
+            coordinator?.parent.onCanonicalWidthEstablished(w)
+        }
+        host.pdfDocument = pdfDocument
+        host.canvasHeight = canvasHeight
+        host.transformOverlay.onCommitDrawing = { [weak coordinator = context.coordinator] d in
+            coordinator?.parent.onDrawingChange(d)
+        }
+        host.transformOverlay.onExitRequest = { [weak coordinator = context.coordinator] in
+            coordinator?.parent.onExitTransform()
+        }
+        host.transformOverlay.onClipboardUpdated = { [weak coordinator = context.coordinator] in
+            coordinator?.parent.onClipboardUpdated()
+        }
+        host.isTransformMode = isTransformMode
+        if isTransformMode && pasteRequestToken > 0 {
+            context.coordinator.lastPasteToken = pasteRequestToken
+            DispatchQueue.main.async { [weak host] in
+                host?.transformOverlay.enterPasteMode()
+            }
+        }
+        canvas.panGestureRecognizer.minimumNumberOfTouches = (drawingPolicy == .anyInput) ? 2 : 1
+
+        canvas.onWindowChange = { [weak coordinator = context.coordinator] in
+            guard let coordinator = coordinator else { return }
+            DispatchQueue.main.async {
+                coordinator.windowDidChange()
+            }
+        }
+
+        context.coordinator.hostView = host
+        context.coordinator.canvasView = canvas
+        controller.canvasView = canvas
+        controller.onDrawingReplaced = { [weak coordinator = context.coordinator] d in
+            coordinator?.parent.onDrawingChange(d)
+        }
+        CanvasToolPicker.shared.updateColorUserInterfaceStyle(isDark: isDarkPaper)
+        CanvasToolPicker.shared.setActive(canvas)
+        return host
+    }
+
+    func updateUIView(_ host: NoteCanvasHostView, context: Context) {
+        context.coordinator.parent = self
+
+        if host.isDarkPaper != isDarkPaper {
+            host.isDarkPaper = isDarkPaper
+            CanvasToolPicker.shared.updateColorUserInterfaceStyle(isDark: isDarkPaper)
+        }
+        if host.paperStyle != paperStyle {
+            host.paperStyle = paperStyle
+        }
+        if host.screenshot !== screenshot {
+            host.screenshot = screenshot
+        }
+        if host.pdfDisplayMode != pdfDisplayMode {
+            host.pdfDisplayMode = pdfDisplayMode
+        }
+        if host.pdfCurrentPage != pdfCurrentPage {
+            host.pdfCurrentPage = pdfCurrentPage
+        }
+        if let fixed = pdfCanonicalWidth, fixed > 100, host.pdfCanonicalWidth != fixed {
+            host.pdfCanonicalWidth = fixed
+        }
+        host.onCanonicalWidthEstablished = { [weak coordinator = context.coordinator] w in
+            coordinator?.parent.onCanonicalWidthEstablished(w)
+        }
+        if host.pdfDocument !== pdfDocument {
+            host.pdfDocument = pdfDocument
+        }
+        if host.canvasHeight != canvasHeight {
+            host.canvasHeight = canvasHeight
+        }
+        let targetInset = UIEdgeInsets(top: topContentInset, left: 0, bottom: 0, right: 0)
+        if host.canvasView.contentInset != targetInset {
+            let wasAtTop = host.canvasView.contentOffset.y <= -host.canvasView.contentInset.top + 2
+            host.canvasView.contentInset = targetInset
+            host.canvasView.scrollIndicatorInsets = targetInset
+            if wasAtTop {
+                host.canvasView.contentOffset = CGPoint(x: host.canvasView.contentOffset.x, y: -targetInset.top)
+            }
+        }
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            host.canvasView.topEdgeEffect.style = .hard
+            host.canvasView.topEdgeEffect.isHidden = false
+        }
+        #endif
+        host.transformOverlay.onCommitDrawing = { [weak coordinator = context.coordinator] d in
+            coordinator?.parent.onDrawingChange(d)
+        }
+        host.transformOverlay.onExitRequest = { [weak coordinator = context.coordinator] in
+            coordinator?.parent.onExitTransform()
+        }
+        host.transformOverlay.onClipboardUpdated = { [weak coordinator = context.coordinator] in
+            coordinator?.parent.onClipboardUpdated()
+        }
+        if host.isTransformMode != isTransformMode {
+            host.isTransformMode = isTransformMode
+        }
+        if isTransformMode && pasteRequestToken != context.coordinator.lastPasteToken {
+            context.coordinator.lastPasteToken = pasteRequestToken
+            DispatchQueue.main.async { [weak host] in
+                host?.transformOverlay.enterPasteMode()
+            }
+        }
+
+        let canvas = host.canvasView
+        if canvas.drawingPolicy != drawingPolicy {
+            canvas.drawingPolicy = drawingPolicy
+            canvas.panGestureRecognizer.minimumNumberOfTouches = (drawingPolicy == .anyInput) ? 2 : 1
+        }
+
+        controller.canvasView = canvas
+        controller.onDrawingReplaced = { [weak coordinator = context.coordinator] d in
+            coordinator?.parent.onDrawingChange(d)
+        }
+        CanvasToolPicker.shared.setActive(canvas)
+    }
+
+    static func dismantleUIView(_ host: NoteCanvasHostView, coordinator: Coordinator) {
+        host.transformOverlay.restoreOriginalIfNeeded()
+        host.canvasView.delegate = nil
+        host.canvasView.onWindowChange = nil
+        CanvasToolPicker.shared.deactivate(host.canvasView)
+    }
+
+    final class Coordinator: NSObject, PKCanvasViewDelegate {
+        var parent: NoteCanvasRepresentable
+        weak var hostView: NoteCanvasHostView?
+        weak var canvasView: PencilCanvasView?
+        var lastPasteToken: Int = 0
+
+        init(_ parent: NoteCanvasRepresentable) {
+            self.parent = parent
+        }
+
+        func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
+            if hostView?.pdfDocument == nil {
+                hostView?.ensureContentCoversViewportAfterZoom(forcePattern: false)
+            }
+            parent.onDrawingChange(canvasView.drawing)
+        }
+
+        func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
+            CanvasToolPicker.shared.refresh()
+        }
+
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            if hostView?.pdfDocument != nil && hostView?.pdfDisplayMode == .continuous {
+                hostView?.syncUnderlayLayout(forcePattern: false)
+            }
+        }
+
+        func scrollViewDidZoom(_ scrollView: UIScrollView) {
+            hostView?.syncUnderlayLayout(forcePattern: false)
+        }
+
+        func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
+            hostView?.ensureContentCoversViewportAfterZoom(forcePattern: true)
+        }
+
+        func windowDidChange() {
+            guard let canvas = canvasView, canvas.window != nil else { return }
+            if parent.controller.canvasView === canvas {
+                CanvasToolPicker.shared.refresh()
+            }
+        }
+    }
+}
+
+// MARK: - オーバーレイ用の透過キャンバス
+
+struct OverlayCanvasRepresentable: UIViewRepresentable {
+    let noteID: UUID
+    let initialDrawing: PKDrawing
+    let isDarkPaper: Bool
+    let drawingPolicy: PKCanvasViewDrawingPolicy
+    let allowsInteraction: Bool
+    let controller: CanvasController
+    let onDrawingChange: (PKDrawing) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeUIView(context: Context) -> PencilCanvasView {
+        let canvas = PencilCanvasView(frame: .zero)
+        canvas.overrideUserInterfaceStyle = isDarkPaper ? .dark : .light
+        canvas.isOpaque = false
+        canvas.backgroundColor = .clear
+        canvas.isScrollEnabled = false
+        canvas.contentInsetAdjustmentBehavior = .never
+        canvas.drawingPolicy = drawingPolicy
+        canvas.drawing = initialDrawing
+        canvas.isUserInteractionEnabled = allowsInteraction
+        canvas.delegate = context.coordinator
+        canvas.onWindowChange = { [weak coordinator = context.coordinator] in
+            guard let coordinator = coordinator else { return }
+            DispatchQueue.main.async {
+                coordinator.windowDidChange()
+            }
+        }
+
+        context.coordinator.canvasView = canvas
+        controller.canvasView = canvas
+        if allowsInteraction {
+            CanvasToolPicker.shared.updateColorUserInterfaceStyle(isDark: isDarkPaper)
+            CanvasToolPicker.shared.setActive(canvas)
+        }
+        return canvas
+    }
+
+    func updateUIView(_ canvas: PencilCanvasView, context: Context) {
+        context.coordinator.parent = self
+
+        let style: UIUserInterfaceStyle = isDarkPaper ? .dark : .light
+        if canvas.overrideUserInterfaceStyle != style {
+            canvas.overrideUserInterfaceStyle = style
+            if allowsInteraction {
+                CanvasToolPicker.shared.updateColorUserInterfaceStyle(isDark: isDarkPaper)
+            }
+        }
+        if canvas.drawingPolicy != drawingPolicy {
+            canvas.drawingPolicy = drawingPolicy
+        }
+        if canvas.isUserInteractionEnabled != allowsInteraction {
+            canvas.isUserInteractionEnabled = allowsInteraction
+        }
+
+        controller.canvasView = canvas
+        context.coordinator.syncToolPicker()
+    }
+
+    static func dismantleUIView(_ canvas: PencilCanvasView, coordinator: Coordinator) {
+        canvas.delegate = nil
+        canvas.onWindowChange = nil
+        CanvasToolPicker.shared.deactivate(canvas)
+    }
+
+    final class Coordinator: NSObject, PKCanvasViewDelegate {
+        var parent: OverlayCanvasRepresentable
+        weak var canvasView: PencilCanvasView?
+
+        init(_ parent: OverlayCanvasRepresentable) {
+            self.parent = parent
+        }
+
+        func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
+            parent.onDrawingChange(canvasView.drawing)
+        }
+
+        func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
+            if parent.allowsInteraction {
+                CanvasToolPicker.shared.refresh()
+            }
+        }
+
+        func syncToolPicker() {
+            guard let canvas = canvasView else { return }
+            if parent.allowsInteraction {
+                CanvasToolPicker.shared.setActive(canvas)
+            } else {
+                CanvasToolPicker.shared.deactivate(canvas)
+            }
+        }
+
+        func windowDidChange() {
+            guard let canvas = canvasView, canvas.window != nil else { return }
+            if parent.allowsInteraction && parent.controller.canvasView === canvas {
+                CanvasToolPicker.shared.refresh()
+            }
+        }
+    }
+}
