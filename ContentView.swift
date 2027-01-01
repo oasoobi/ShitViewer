@@ -2240,39 +2240,19 @@ struct ContentView: View {
         }
     }
 
+    /// PDFの表示モード（連続 / 手動）を切り替える。切り替え前に現在の書き込みを保存する。
+    private func applyPDFDisplayMode(_ mode: PDFDisplayMode, for note: NoteItem) {
+        guard note.pdfDisplayMode != mode else { return }
+        if let live = splitCanvas.canvasView?.drawing {
+            store.setActiveNoteDrawing(live, for: note)
+        }
+        let fallbackW = max(note.pdfCanonicalWidth ?? lastNotePaneWidth, 240)
+        store.setPDFDisplayMode(mode, for: note.id, fallbackWidth: fallbackW)
+    }
+
     private func notePDFControlBar(note: NoteItem, bottomInset: CGFloat) -> some View {
         SVPGlassContainer(spacing: 10) {
             HStack(spacing: 10) {
-                // ① 連続 / 手動 切替カプセル
-                HStack(spacing: 2) {
-                    ForEach(PDFDisplayMode.allCases) { m in
-                        let isActive = (note.pdfDisplayMode == m)
-                        Button {
-                            guard note.pdfDisplayMode != m else { return }
-                            if let live = splitCanvas.canvasView?.drawing {
-                                store.setActiveNoteDrawing(live, for: note)
-                            }
-                            let fallbackW = max(note.pdfCanonicalWidth ?? lastNotePaneWidth, 240)
-                            store.setPDFDisplayMode(m, for: note.id, fallbackWidth: fallbackW)
-                        } label: {
-                            Text(m.title)
-                                .font(.subheadline.weight(.bold))
-                                .padding(.horizontal, 12)
-                                .frame(height: 38)
-                                .background(
-                                    isActive ? Color.accentColor : Color.clear,
-                                    in: Capsule()
-                                )
-                                .foregroundColor(isActive ? .white : .primary)
-                                .contentShape(Capsule())
-                        }
-                        .buttonStyle(SVPTapButtonStyle())
-                    }
-                }
-                .padding(4)
-                .frame(height: 46)
-                .svpGlassCapsule()
-
                 if note.pdfDisplayMode == .paged {
                     Spacer(minLength: 4)
                     // ② ページ送り統合カプセル（‹ 1 / 12 ›）
@@ -2384,6 +2364,15 @@ struct ContentView: View {
 
                 // ④ メニュー丸ガラス
                 Menu {
+                    Picker("ページ表示", selection: Binding(
+                        get: { note.pdfDisplayMode },
+                        set: { applyPDFDisplayMode($0, for: note) }
+                    )) {
+                        ForEach(PDFDisplayMode.allCases) { m in
+                            Text(m.title).tag(m)
+                        }
+                    }
+                    Divider()
                     Button {
                         showAssignmentSheet = true
                     } label: {
