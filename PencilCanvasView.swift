@@ -1188,11 +1188,25 @@ final class StrokeTransformOverlayView: UIView {
         actionBar.layer.cornerRadius = 22
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
-            // iOS 標準の Liquid Glass（白でティントしてすりガラス風に）。
+            // iOS 標準の Liquid Glass。UIView に直接 glassEffect は無いので、
+            // UIGlassEffect を UIVisualEffectView に入れてバーの背景にする
+            // （項目のスタックは従来通り actionBar 直下に置く）。
+            let glass = UIGlassEffect(style: .regular)
+            glass.tintColor = UIColor.white.withAlphaComponent(0.85)
+            glass.isInteractive = true
+            let effectView = UIVisualEffectView(effect: glass)
+            effectView.cornerConfiguration = .corners(radius: .fixed(22))
+            effectView.translatesAutoresizingMaskIntoConstraints = false
+            actionBar.addSubview(effectView)
+            NSLayoutConstraint.activate([
+                effectView.leadingAnchor.constraint(equalTo: actionBar.leadingAnchor),
+                effectView.trailingAnchor.constraint(equalTo: actionBar.trailingAnchor),
+                effectView.topAnchor.constraint(equalTo: actionBar.topAnchor),
+                effectView.bottomAnchor.constraint(equalTo: actionBar.bottomAnchor)
+            ])
             actionBar.backgroundColor = .clear
             actionBar.layer.borderWidth = 0
             actionBar.layer.shadowOpacity = 0
-            actionBar.glassEffect = UIGlassEffect(style: .regular, tintColor: UIColor.white.withAlphaComponent(0.85))
         } else {
             actionBar.backgroundColor = UIColor.white.withAlphaComponent(0.92)
             actionBar.layer.borderColor = UIColor.black.withAlphaComponent(0.08).cgColor
