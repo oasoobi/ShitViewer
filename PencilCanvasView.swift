@@ -1180,14 +1180,32 @@ final class StrokeTransformOverlayView: UIView {
     }
 
     private func setupActionBar() {
-        actionBar.backgroundColor = UIColor.secondarySystemBackground.withAlphaComponent(0.97)
         actionBar.layer.cornerRadius = 14
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            // iOS 標準の Liquid Glass にする（ベタ背景・枠線・影はガラスに任せる）。
+            actionBar.backgroundColor = .clear
+            actionBar.layer.borderWidth = 0
+            actionBar.layer.shadowOpacity = 0
+            actionBar.glassEffect = UIGlassEffect(style: .regular)
+        } else {
+            actionBar.backgroundColor = UIColor.secondarySystemBackground.withAlphaComponent(0.97)
+            actionBar.layer.borderColor = UIColor.separator.cgColor
+            actionBar.layer.borderWidth = 0.5
+            actionBar.layer.shadowColor = UIColor.black.cgColor
+            actionBar.layer.shadowOpacity = 0.2
+            actionBar.layer.shadowRadius = 8
+            actionBar.layer.shadowOffset = CGSize(width: 0, height: 3)
+        }
+        #else
+        actionBar.backgroundColor = UIColor.secondarySystemBackground.withAlphaComponent(0.97)
         actionBar.layer.borderColor = UIColor.separator.cgColor
         actionBar.layer.borderWidth = 0.5
         actionBar.layer.shadowColor = UIColor.black.cgColor
         actionBar.layer.shadowOpacity = 0.2
         actionBar.layer.shadowRadius = 8
         actionBar.layer.shadowOffset = CGSize(width: 0, height: 3)
+        #endif
         actionBar.isHidden = true
 
         let copyBtn = makeBarButton(title: "コピー", color: .systemGreen, bg: UIColor.systemGreen.withAlphaComponent(0.14), action: #selector(tapCopy))
