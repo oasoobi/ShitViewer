@@ -992,61 +992,84 @@ struct LibraryView: View {
                                     )
                                 }
 
-                                Menu {
-                                    Section("新しいノート") {
-                                        Button {
-                                            let id = store.addNote(paperStyle: .grid, folderID: currentFolderID)
-                                            onOpenNote(id)
-                                        } label: {
-                                            Label("ノート（方眼）", systemImage: "grid")
+                                if activeTab != .favorites {
+                                    Menu {
+                                        if activeTab == .looseLeaf {
+                                            Button {
+                                                newLooseLeafTitle = ""
+                                                newLooseLeafStyle = .grid
+                                                newLooseLeafSize = .a4
+                                                newLooseLeafLandscape = false
+                                                showNewLooseLeafSheet = true
+                                            } label: {
+                                                Label("新しいルーズリーフ…", systemImage: "note.text.badge.plus")
+                                            }
+                                        } else if activeTab == .pdfs {
+                                            Button {
+                                                showPDFImporter = true
+                                            } label: {
+                                                Label("PDF を読み込む…", systemImage: "doc.badge.plus")
+                                            }
+                                        } else {
+                                            Section("新しいノート") {
+                                                Button {
+                                                    let id = store.addNote(paperStyle: .grid, folderID: currentFolderID)
+                                                    onOpenNote(id)
+                                                } label: {
+                                                    Label("ノート（方眼）", systemImage: "grid")
+                                                }
+                                                Button {
+                                                    let id = store.addNote(paperStyle: .dots, folderID: currentFolderID)
+                                                    onOpenNote(id)
+                                                } label: {
+                                                    Label("ノート（ドット）", systemImage: "circle.grid.2x2")
+                                                }
+                                                Button {
+                                                    let id = store.addNote(paperStyle: .plain, folderID: currentFolderID)
+                                                    onOpenNote(id)
+                                                } label: {
+                                                    Label("ノート（無地）", systemImage: "doc")
+                                                }
+                                            }
+                                            Button {
+                                                newLooseLeafTitle = ""
+                                                newLooseLeafStyle = .grid
+                                                newLooseLeafSize = .a4
+                                                newLooseLeafLandscape = false
+                                                showNewLooseLeafSheet = true
+                                            } label: {
+                                                Label("新しいルーズリーフ…", systemImage: "note.text.badge.plus")
+                                            }
+                                            Divider()
+                                            Button {
+                                                showPDFImporter = true
+                                            } label: {
+                                                Label("PDF を読み込む…", systemImage: "doc.badge.plus")
+                                            }
+                                            if activeTab == .documents && currentFolderID == nil {
+                                                Button {
+                                                    newFolderName = ""
+                                                    newFolderColorHex = NoteFolder.palette[store.folders.count % NoteFolder.palette.count].hex
+                                                    showNewFolderAlert = true
+                                                } label: {
+                                                    Label("新規フォルダ", systemImage: "folder.badge.plus")
+                                                }
+                                            }
                                         }
-                                        Button {
-                                            let id = store.addNote(paperStyle: .dots, folderID: currentFolderID)
-                                            onOpenNote(id)
-                                        } label: {
-                                            Label("ノート（ドット）", systemImage: "circle.grid.2x2")
-                                        }
-                                        Button {
-                                            let id = store.addNote(paperStyle: .plain, folderID: currentFolderID)
-                                            onOpenNote(id)
-                                        } label: {
-                                            Label("ノート（無地）", systemImage: "doc")
-                                        }
-                                    }
-                                    Button {
-                                        newLooseLeafTitle = ""
-                                        newLooseLeafStyle = .grid
-                                        newLooseLeafSize = .a4
-                                        showNewLooseLeafSheet = true
                                     } label: {
-                                        Label("新しいルーズリーフ…", systemImage: "note.text.badge.plus")
+                                        Label("新規", systemImage: "plus")
                                     }
-                                    Divider()
-                                    Button {
-                                        showPDFImporter = true
-                                    } label: {
-                                        Label("PDF を読み込む…", systemImage: "doc.badge.plus")
-                                    }
-                                    if activeTab == .documents && currentFolderID == nil {
-                                        Button {
-                                            newFolderName = ""
-                                            newFolderColorHex = NoteFolder.palette[store.folders.count % NoteFolder.palette.count].hex
-                                            showNewFolderAlert = true
-                                        } label: {
-                                            Label("新規フォルダ", systemImage: "folder.badge.plus")
-                                        }
-                                    }
-                                } label: {
-                                    Label("新規", systemImage: "plus")
                                 }
                             }
                         }
 
                         ToolbarItemGroup(placement: .secondaryAction) {
-                            Button {
-                                onOpenWebOnly()
-                            } label: {
-                                Label("教材だけ開く", systemImage: "safari")
+                            if activeTab != .whiteboard {
+                                Button {
+                                    onOpenWebOnly()
+                                } label: {
+                                    Label("教材だけ開く", systemImage: "safari")
+                                }
                             }
                             Button {
                                 onOpenSettings()

@@ -1627,28 +1627,30 @@ struct ContentView: View {
 
                 // ② 右側アクションカプセル（ルーズリーフ ｜ コンテンツ ｜ タイマー）
                 HStack(spacing: 2) {
-                    Button {
-                        openScratchpadFromCurrentNote()
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: store.selectedNote?.isScratchpad == true ? "arrow.uturn.backward" : "note.text")
-                                .font(.subheadline.weight(.semibold))
-                            Text(store.selectedNote?.isScratchpad == true ? "元のノート" : "ルーズリーフ")
-                                .font(.subheadline.weight(.bold))
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
+                    if !isStandaloneWebOnly {
+                        Button {
+                            openScratchpadFromCurrentNote()
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: store.selectedNote?.isScratchpad == true ? "arrow.uturn.backward" : "note.text")
+                                    .font(.subheadline.weight(.semibold))
+                                Text(store.selectedNote?.isScratchpad == true ? "元のノート" : "ルーズリーフ")
+                                    .font(.subheadline.weight(.bold))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                            .foregroundColor(store.selectedNote?.isScratchpad == true ? .white : .primary)
+                            .padding(.horizontal, 12)
+                            .frame(height: 36)
+                            .background(
+                                store.selectedNote?.isScratchpad == true ? Color.accentColor : Color.clear,
+                                in: Capsule()
+                            )
+                            .contentShape(Capsule())
                         }
-                        .foregroundColor(store.selectedNote?.isScratchpad == true ? .white : .primary)
-                        .padding(.horizontal, 12)
-                        .frame(height: 36)
-                        .background(
-                            store.selectedNote?.isScratchpad == true ? Color.accentColor : Color.clear,
-                            in: Capsule()
-                        )
-                        .contentShape(Capsule())
+                        .buttonStyle(SVPTapButtonStyle())
+                        .accessibilityLabel(store.selectedNote?.isScratchpad == true ? "元のノートに戻る" : "ルーズリーフを開く")
                     }
-                    .buttonStyle(SVPTapButtonStyle())
-                    .accessibilityLabel(store.selectedNote?.isScratchpad == true ? "元のノートに戻る" : "ルーズリーフを開く")
 
                     if webModel.hasSlideContents {
                         Button {
@@ -1857,28 +1859,30 @@ struct ContentView: View {
                 .buttonStyle(SVPTapButtonStyle())
                 .accessibilityLabel("本棚を開く（教材切替）")
 
-                Spacer(minLength: 4)
+                if !isStandaloneWebOnly {
+                    Spacer(minLength: 4)
 
-                // ④ ルーズリーフ / 元のノート（独立インタラクティブガラス）
-                Button {
-                    openScratchpadFromCurrentNote()
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: store.selectedNote?.isScratchpad == true ? "arrow.uturn.backward" : "note.text")
-                            .font(.subheadline.weight(.bold))
-                        Text(store.selectedNote?.isScratchpad == true ? "元のノート" : "ルーズリーフ")
-                            .font(.subheadline.weight(.bold))
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
+                    // ④ ルーズリーフ / 元のノート（独立インタラクティブガラス）
+                    Button {
+                        openScratchpadFromCurrentNote()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: store.selectedNote?.isScratchpad == true ? "arrow.uturn.backward" : "note.text")
+                                .font(.subheadline.weight(.bold))
+                            Text(store.selectedNote?.isScratchpad == true ? "元のノート" : "ルーズリーフ")
+                                .font(.subheadline.weight(.bold))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .padding(.horizontal, 16)
+                        .frame(height: 46)
+                        .svpGlassCapsule(tint: store.selectedNote?.isScratchpad == true ? .accentColor : nil, interactive: true)
+                        .foregroundColor(store.selectedNote?.isScratchpad == true ? .white : .primary)
+                        .contentShape(Capsule())
                     }
-                    .padding(.horizontal, 16)
-                    .frame(height: 46)
-                    .svpGlassCapsule(tint: store.selectedNote?.isScratchpad == true ? .accentColor : nil, interactive: true)
-                    .foregroundColor(store.selectedNote?.isScratchpad == true ? .white : .primary)
-                    .contentShape(Capsule())
+                    .buttonStyle(SVPTapButtonStyle())
+                    .accessibilityLabel(store.selectedNote?.isScratchpad == true ? "元のノートに戻る" : "ルーズリーフを開く")
                 }
-                .buttonStyle(SVPTapButtonStyle())
-                .accessibilityLabel(store.selectedNote?.isScratchpad == true ? "元のノートに戻る" : "ルーズリーフを開く")
             }
         }
         .padding(.horizontal, 12)

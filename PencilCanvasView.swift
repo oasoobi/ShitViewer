@@ -680,6 +680,9 @@ final class NoteCanvasHostView: UIView {
         deskOverlayView.isHidden = false
         let z = max(canvasView.zoomScale, 0.15)
         let paperFrameInCanvas = CGRect(x: 0, y: 0, width: sheet.width * z, height: sheet.height * z)
+        if underlayView.frame != paperFrameInCanvas {
+            underlayView.frame = paperFrameInCanvas
+        }
         let paperInHost = canvasView.convert(paperFrameInCanvas, to: self)
 
         let outerPath = UIBezierPath(rect: bounds)
@@ -1924,9 +1927,11 @@ struct NoteCanvasRepresentable: UIViewRepresentable {
 
         func scrollViewDidZoom(_ scrollView: UIScrollView) {
             if hostView?.fixedPaperSize != nil {
-                hostView?.centerFixedPaper()
+                // ピンチ中は contentInset / patternImage を再生成せず枠マスクだけ 120Hz 追従させる
+                hostView?.updateDeskOverlay()
+            } else {
+                hostView?.syncUnderlayLayout(forcePattern: false)
             }
-            hostView?.syncUnderlayLayout(forcePattern: false)
         }
 
         func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
