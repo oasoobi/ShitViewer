@@ -800,7 +800,7 @@ enum WebScripts {
                 const digitExact = !(/[0-9]/.test(q) && (/[0-9]/.test(before) || /[0-9]/.test(after)));
                 const rawPage = pg.page || pg.page_no || pg.pageNum || pg.textbook_page || pg.textbookPage || pg.p || pg.disp_page || pg.display_page || '';
                 let validPage = 0;
-                const rangeMatch = String(rawPage || '').match(/^(\d{1,4})\s*[-–〜~\/]\s*(\d{1,4})$/);
+                const rangeMatch = String(rawPage || '').match(/^(\\d{1,4})\\s*[-–〜~\\/]\\s*(\\d{1,4})$/);
                 if (rangeMatch) {
                     const pA = parseInt(rangeMatch[1], 10);
                     const pB = parseInt(rangeMatch[2], 10);
