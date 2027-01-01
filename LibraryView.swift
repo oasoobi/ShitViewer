@@ -2794,7 +2794,7 @@ struct LibraryView: View {
         switch activeTab {
         case .favorites: return "ノートの「▾」や長押しから星を付けられます。"
         case .pdfs: return "ツールバーの「+」→「PDF を読み込む…」から追加できます。"
-        case .looseLeaf: return "ツールバーの「+」から単体で作れます。課題やノートから作ったものもここにまとまります。"
+        case .looseLeaf: return "ツールバーの「+」から単体で作れます。課題やノートの中で作ったルーズリーフは、その課題・ノートから開きます。"
         case .assignments, .whiteboard: return ""
         case .documents: return "ツールバーの「+」からノート作成や PDF 読み込みができます。"
         }
