@@ -514,6 +514,7 @@ struct ContentView: View {
         .preferredColorScheme(preferredScheme)
         .sheet(isPresented: $showSettings) {
             SettingsSheet(
+                store: store,
                 webModel: webModel,
                 appThemeRaw: $settings.appThemeRaw,
                 invertWebInDark: $settings.invertWebInDark,
@@ -3536,6 +3537,7 @@ private struct ZoomableAnswerImageView: UIViewRepresentable {
 // MARK: - 設定シート（テーマ / UA / 集中 CSS / DOM 診断）
 
 private struct SettingsSheet: View {
+    @ObservedObject var store: NoteStore
     @ObservedObject var webModel: WebViewModel
     @Binding var appThemeRaw: String
     @Binding var invertWebInDark: Bool
@@ -3549,9 +3551,59 @@ private struct SettingsSheet: View {
     @State private var hasDiagnostics: Bool = false
     @State private var copied: Bool = false
 
+    // バックアップ（.zip）状態
+    @State private var backupDocument = BackupFileDocument()
+    @State private var backupFileName: String = "StudyViewer-Backup.zip"
+    @State private var showBackupExporter: Bool = false
+    @State private var showBackupImporter: Bool = false
+    @State private var pendingRestoreURL: URL? = nil
+    @State private var pendingRestoreSummary: BackupSummary? = nil
+    @State private var backupAlertTitle: String = ""
+    @State private var backupAlertMessage: String = ""
+    @State private var showBackupAlert: Bool = false
+
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("ノート \(store.notes.count) 冊 · フォルダ \(store.folders.count) 個 · PDF \(store.notes.filter(\.hasPDF).count) 件")
+                            .font(.subheadline.weight(.medium))
+                        Text("データ容量: \(formatByteSize(store.backupStorageBytes()))")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                        Text(lastBackupLabel)
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    .padding(.vertical, 2)
+
+                    Button {
+                        do {
+                            let built = try store.createBackupArchiveData()
+                            backupDocument = BackupFileDocument(data: built.data)
+                            backupFileName = built.fileName
+                            showBackupExporter = true
+                        } catch {
+                            backupAlertTitle = "バックアップ作成エラー"
+                            backupAlertMessage = error.localizedDescription
+                            showBackupAlert = true
+                        }
+                    } label: {
+                        Label("バックアップを書き出す（.zip）", systemImage: "arrow.up.doc")
+                    }
+
+                    Button {
+                        showBackupImporter = true
+                    } label: {
+                        Label("バックアップから復元…", systemImage: "arrow.down.doc")
+                    }
+                } header: {
+                    Text("バックアップ（Google Drive / iCloud）")
+                } footer: {
+                    Text("iPad の「ファイル」アプリで Google Drive を有効にしておくと、そのまま Google Drive へ保存・復元できます（OAuth 設定・課金ゼロ）。復元すると現在の全ノートが選択したバックアップの内容に置き換わります。")
+                }
+
                 Section {
                     Picker("外観テーマ", selection: $appThemeRaw) {
                         Text("自動").tag("system")
@@ -3648,7 +3700,105 @@ private struct SettingsSheet: View {
                     }
                 }
             }
+            .fileExporter(
+                isPresented: $showBackupExporter,
+                document: backupDocument,
+                contentType: .zip,
+                defaultFilename: backupFileName
+            ) { result in
+                switch result {
+                case .success:
+                    store.lastBackupDate = Date()
+                    backupAlertTitle = "バックアップ完了"
+                    backupAlertMessage = "\(backupFileName) を保存しました！"
+                    showBackupAlert = true
+                case .failure(let error):
+                    let ns = error as NSError
+                    if ns.code != NSUserCancelledError {
+                        backupAlertTitle = "保存エラー"
+                        backupAlertMessage = error.localizedDescription
+                        showBackupAlert = true
+                    }
+                }
+            }
+            .fileImporter(
+                isPresented: $showBackupImporter,
+                allowedContentTypes: [.zip],
+                allowsMultipleSelection: false
+            ) { result in
+                switch result {
+                case .success(let urls):
+                    guard let url = urls.first else { return }
+                    do {
+                        let summary = try store.inspectBackupArchive(at: url)
+                        pendingRestoreURL = url
+                        pendingRestoreSummary = summary
+                    } catch {
+                        backupAlertTitle = "バックアップ確認エラー"
+                        backupAlertMessage = error.localizedDescription
+                        showBackupAlert = true
+                    }
+                case .failure(let error):
+                    let ns = error as NSError
+                    if ns.code != NSUserCancelledError {
+                        backupAlertTitle = "読み込みエラー"
+                        backupAlertMessage = error.localizedDescription
+                        showBackupAlert = true
+                    }
+                }
+            }
+            .alert(
+                "バックアップから復元しますか？",
+                isPresented: Binding(
+                    get: { pendingRestoreSummary != nil },
+                    set: { if !$0 { pendingRestoreSummary = nil; pendingRestoreURL = nil } }
+                ),
+                presenting: pendingRestoreSummary
+            ) { _ in
+                Button("キャンセル", role: .cancel) {
+                    pendingRestoreSummary = nil
+                    pendingRestoreURL = nil
+                }
+                Button("復元して置き換える", role: .destructive) {
+                    guard let url = pendingRestoreURL else { return }
+                    pendingRestoreSummary = nil
+                    pendingRestoreURL = nil
+                    do {
+                        let restored = try store.restoreBackupArchive(at: url)
+                        backupAlertTitle = "復元完了"
+                        backupAlertMessage = "ノート \(restored.noteCount) 冊・フォルダ \(restored.folderCount) 個（\(formatByteSize(restored.totalBytes))）を復元しました！"
+                        showBackupAlert = true
+                    } catch {
+                        backupAlertTitle = "復元エラー"
+                        backupAlertMessage = error.localizedDescription
+                        showBackupAlert = true
+                    }
+                }
+            } message: { summary in
+                Text("ノート \(summary.noteCount) 冊・フォルダ \(summary.folderCount) 個・PDF \(summary.pdfCount) 件（\(formatByteSize(summary.totalBytes))）の内容に置き換わります。")
+            }
+            .alert(backupAlertTitle, isPresented: $showBackupAlert) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(backupAlertMessage)
+            }
         }
+    }
+
+    private var lastBackupLabel: String {
+        guard let date = store.lastBackupDate else {
+            return "最終バックアップ: まだありません"
+        }
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyy/M/d H:mm"
+        return "最終バックアップ: \(fmt.string(from: date))"
+    }
+
+    private func formatByteSize(_ bytes: Int64) -> String {
+        let formatter = ByteCountFormatter()
+        formatter.allowedUnits = [.useKB, .useMB, .useGB]
+        formatter.countStyle = .file
+        return formatter.string(fromByteCount: max(bytes, 0))
     }
 
     private var uaDescription: String {

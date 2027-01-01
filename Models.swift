@@ -4,6 +4,8 @@ import UIKit
 import PencilKit
 import PDFKit
 import Vision
+import Compression
+import UniformTypeIdentifiers
 
 // MARK: - モード
 
@@ -2154,3 +2156,432 @@ enum AssignmentMatcher {
         }
     }
 }
+
+// MARK: - バックアップ (.zip) 書き出し＆復元（外部依存ゼロ）
+
+struct BackupSummary: Codable {
+    var version: Int = 1
+    var createdAt: Date
+    var noteCount: Int
+    var folderCount: Int
+    var pdfCount: Int
+    var totalBytes: Int64
+}
+
+enum BackupError: LocalizedError {
+    case invalidArchive(String)
+    case missingIndex
+    case corruptIndex
+    case unsafeEntry(String)
+    case unsupportedCompression(UInt16)
+    case decompressionFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidArchive(let msg): return "ZIP ファイルを読み込めませんでした（\(msg)）"
+        case .missingIndex: return "バックアップ内に notes.json が見つかりません。"
+        case .corruptIndex: return "バックアップ内の notes.json が壊れているため復元を中止しました。"
+        case .unsafeEntry(let name): return "安全でないファイル名が含まれているため中止しました（\(name)）"
+        case .unsupportedCompression(let m): return "未対応の圧縮方式が含まれています（method \(m)）"
+        case .decompressionFailed(let name): return "展開に失敗しました（\(name)）"
+        }
+    }
+}
+
+struct BackupFileDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.zip] }
+
+    var data: Data
+
+    init(data: Data = Data()) {
+        self.data = data
+    }
+
+    init(configuration: ReadConfiguration) throws {
+        self.data = configuration.file.regularFileContents ?? Data()
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
+    }
+}
+
+private enum StudyZipArchive {
+    private static let crcTable: [UInt32] = {
+        (0..<256).map { i -> UInt32 in
+            var c = UInt32(i)
+            for _ in 0..<8 {
+                c = (c & 1) != 0 ? (0xEDB88320 ^ (c >> 1)) : (c >> 1)
+            }
+            return c
+        }
+    }()
+
+    static func crc32(_ data: Data) -> UInt32 {
+        var crc: UInt32 = 0xFFFFFFFF
+        data.withUnsafeBytes { raw in
+            for b in raw {
+                let idx = Int((crc ^ UInt32(b)) & 0xFF)
+                crc = crcTable[idx] ^ (crc >> 8)
+            }
+        }
+        return crc ^ 0xFFFFFFFF
+    }
+
+    private static func appendLE<T: FixedWidthInteger>(_ data: inout Data, _ value: T) {
+        var v = value.littleEndian
+        withUnsafeBytes(of: &v) { data.append(contentsOf: $0) }
+    }
+
+    private static func readU16(_ bytes: [UInt8], at offset: Int) -> UInt16 {
+        guard offset + 2 <= bytes.count else { return 0 }
+        return UInt16(bytes[offset]) | (UInt16(bytes[offset + 1]) << 8)
+    }
+
+    private static func readU32(_ bytes: [UInt8], at offset: Int) -> UInt32 {
+        guard offset + 4 <= bytes.count else { return 0 }
+        return UInt32(bytes[offset])
+            | (UInt32(bytes[offset + 1]) << 8)
+            | (UInt32(bytes[offset + 2]) << 16)
+            | (UInt32(bytes[offset + 3]) << 24)
+    }
+
+    /// すべてのエントリを標準 PKZIP（method 0 / UTF-8）で生成
+    static func createZip(entries: [(name: String, data: Data)]) -> Data {
+        var out = Data()
+        var central = Data()
+        let utf8Flag: UInt16 = 0x0800
+
+        for entry in entries {
+            let nameData = Data(entry.name.utf8)
+            let body = entry.data
+            let crc = crc32(body)
+            let size = UInt32(body.count)
+            let localOffset = UInt32(out.count)
+
+            // Local file header
+            appendLE(&out, UInt32(0x04034B50))
+            appendLE(&out, UInt16(20))       // version needed
+            appendLE(&out, utf8Flag)         // flags
+            appendLE(&out, UInt16(0))        // method: stored
+            appendLE(&out, UInt16(0))        // mod time
+            appendLE(&out, UInt16(0x5421))   // mod date (2022-01-01)
+            appendLE(&out, crc)
+            appendLE(&out, size)             // compressed size
+            appendLE(&out, size)             // uncompressed size
+            appendLE(&out, UInt16(nameData.count))
+            appendLE(&out, UInt16(0))        // extra len
+            out.append(nameData)
+            out.append(body)
+
+            // Central directory header
+            appendLE(&central, UInt32(0x02014B50))
+            appendLE(&central, UInt16(20))   // version made by
+            appendLE(&central, UInt16(20))   // version needed
+            appendLE(&central, utf8Flag)     // flags
+            appendLE(&central, UInt16(0))    // method: stored
+            appendLE(&central, UInt16(0))    // mod time
+            appendLE(&central, UInt16(0x5421))
+            appendLE(&central, crc)
+            appendLE(&central, size)
+            appendLE(&central, size)
+            appendLE(&central, UInt16(nameData.count))
+            appendLE(&central, UInt16(0))    // extra len
+            appendLE(&central, UInt16(0))    // comment len
+            appendLE(&central, UInt16(0))    // disk number
+            appendLE(&central, UInt16(0))    // internal attrs
+            appendLE(&central, UInt32(0))    // external attrs
+            appendLE(&central, localOffset)
+            central.append(nameData)
+        }
+
+        let cdOffset = UInt32(out.count)
+        let cdSize = UInt32(central.count)
+        let count = UInt16(min(entries.count, Int(UInt16.max)))
+        out.append(central)
+
+        // End of central directory
+        appendLE(&out, UInt32(0x06054B50))
+        appendLE(&out, UInt16(0))            // disk number
+        appendLE(&out, UInt16(0))            // cd disk
+        appendLE(&out, count)
+        appendLE(&out, count)
+        appendLE(&out, cdSize)
+        appendLE(&out, cdOffset)
+        appendLE(&out, UInt16(0))            // comment len
+        return out
+    }
+
+    /// 標準 PKZIP（Stored / Deflate）を安全に展開
+    static func extractZip(data: Data) throws -> [(name: String, data: Data)] {
+        let bytes = [UInt8](data)
+        guard bytes.count >= 22 else {
+            throw BackupError.invalidArchive("ファイルが小さすぎます")
+        }
+
+        let minOffset = max(0, bytes.count - 65557)
+        var eocdOffset: Int? = nil
+        var idx = bytes.count - 22
+        while idx >= minOffset {
+            if readU32(bytes, at: idx) == 0x06054B50 {
+                eocdOffset = idx
+                break
+            }
+            if idx == 0 { break }
+            idx -= 1
+        }
+        guard let eocd = eocdOffset else {
+            throw BackupError.invalidArchive("終端レコードが見つかりません")
+        }
+
+        let totalEntries = Int(readU16(bytes, at: eocd + 10))
+        let cdSize = Int(readU32(bytes, at: eocd + 12))
+        let cdOffset = Int(readU32(bytes, at: eocd + 16))
+        guard cdOffset >= 0, cdOffset + cdSize <= bytes.count else {
+            throw BackupError.invalidArchive("ディレクトリ領域が破損しています")
+        }
+
+        var results: [(name: String, data: Data)] = []
+        var pos = cdOffset
+        for _ in 0..<totalEntries {
+            guard pos + 46 <= bytes.count, readU32(bytes, at: pos) == 0x02014B50 else {
+                throw BackupError.invalidArchive("ディレクトリヘッダが破損しています")
+            }
+            let method = readU16(bytes, at: pos + 10)
+            let compSize = Int(readU32(bytes, at: pos + 20))
+            let uncompSize = Int(readU32(bytes, at: pos + 24))
+            let nameLen = Int(readU16(bytes, at: pos + 28))
+            let extraLen = Int(readU16(bytes, at: pos + 30))
+            let commentLen = Int(readU16(bytes, at: pos + 32))
+            let localOff = Int(readU32(bytes, at: pos + 42))
+
+            let nameStart = pos + 46
+            guard nameStart + nameLen <= bytes.count else {
+                throw BackupError.invalidArchive("ファイル名領域が破損しています")
+            }
+            let rawName = String(decoding: bytes[nameStart..<(nameStart + nameLen)], as: UTF8.self)
+            pos = nameStart + nameLen + extraLen + commentLen
+
+            // ディレクトリエントリと macOS メタデータをスキップ
+            if rawName.hasSuffix("/") || rawName.hasPrefix("__MACOSX/") || rawName.hasSuffix(".DS_Store") {
+                continue
+            }
+            if rawName.contains("..") || rawName.hasPrefix("/") || rawName.contains("\\") {
+                throw BackupError.unsafeEntry(rawName)
+            }
+
+            guard localOff + 30 <= bytes.count, readU32(bytes, at: localOff) == 0x04034B50 else {
+                throw BackupError.invalidArchive("ローカルヘッダが破損しています")
+            }
+            let lNameLen = Int(readU16(bytes, at: localOff + 26))
+            let lExtraLen = Int(readU16(bytes, at: localOff + 28))
+            let dataStart = localOff + 30 + lNameLen + lExtraLen
+            guard dataStart + compSize <= bytes.count else {
+                throw BackupError.invalidArchive("データ本体が破損しています")
+            }
+
+            let fileData: Data
+            if method == 0 {
+                fileData = Data(bytes[dataStart..<(dataStart + compSize)])
+            } else if method == 8 {
+                if uncompSize == 0 {
+                    fileData = Data()
+                } else {
+                    var dst = [UInt8](repeating: 0, count: uncompSize)
+                    let decodedCount = bytes.withUnsafeBufferPointer { srcBuf -> Int in
+                        guard let base = srcBuf.baseAddress else { return 0 }
+                        return compression_decode_buffer(
+                            &dst,
+                            uncompSize,
+                            base.advanced(by: dataStart),
+                            compSize,
+                            nil,
+                            COMPRESSION_ZLIB
+                        )
+                    }
+                    guard decodedCount == uncompSize else {
+                        throw BackupError.decompressionFailed(rawName)
+                    }
+                    fileData = Data(dst)
+                }
+            } else {
+                throw BackupError.unsupportedCompression(method)
+            }
+
+            results.append((name: rawName, data: fileData))
+        }
+        return results
+    }
+}
+
+extension NoteStore {
+    private var lastBackupDateKey: String {
+        "\(AppConfig.storageKeyPrefix).lastBackupDate"
+    }
+
+    var lastBackupDate: Date? {
+        get {
+            let t = UserDefaults.standard.double(forKey: lastBackupDateKey)
+            return t > 0 ? Date(timeIntervalSince1970: t) : nil
+        }
+        set {
+            if let d = newValue {
+                UserDefaults.standard.set(d.timeIntervalSince1970, forKey: lastBackupDateKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: lastBackupDateKey)
+            }
+            objectWillChange.send()
+        }
+    }
+
+    func backupStorageBytes() -> Int64 {
+        let fm = FileManager.default
+        guard let urls = try? fm.contentsOfDirectory(at: baseDirectory, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey]) else {
+            return 0
+        }
+        var total: Int64 = 0
+        for u in urls {
+            if let vals = try? u.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+               vals.isRegularFile == true {
+                total += Int64(vals.fileSize ?? 0)
+            }
+        }
+        return total
+    }
+
+    func createBackupArchiveData() throws -> (data: Data, fileName: String, summary: BackupSummary) {
+        flush()
+        let fm = FileManager.default
+        let urls = (try? fm.contentsOfDirectory(
+            at: baseDirectory,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        )) ?? []
+
+        var entries: [(name: String, data: Data)] = []
+        var totalBytes: Int64 = 0
+        for u in urls.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            let vals = try? u.resourceValues(forKeys: [.isRegularFileKey])
+            guard vals?.isRegularFile == true else { continue }
+            guard let body = try? Data(contentsOf: u) else { continue }
+            entries.append((name: u.lastPathComponent, data: body))
+            totalBytes += Int64(body.count)
+        }
+
+        let summary = BackupSummary(
+            version: 1,
+            createdAt: Date(),
+            noteCount: notes.count,
+            folderCount: folders.count,
+            pdfCount: notes.filter(\.hasPDF).count,
+            totalBytes: totalBytes
+        )
+        let enc = JSONEncoder()
+        enc.dateEncodingStrategy = .iso8601
+        if let manifest = try? enc.encode(summary) {
+            entries.insert((name: "manifest.json", data: manifest), at: 0)
+        }
+
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyy-MM-dd-HHmm"
+        let fileName = "StudyViewer-Backup-\(fmt.string(from: Date())).zip"
+        let zipData = StudyZipArchive.createZip(entries: entries)
+        return (zipData, fileName, summary)
+    }
+
+    private func validatedBackupEntries(from url: URL) throws -> (entries: [(name: String, data: Data)], summary: BackupSummary) {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer {
+            if accessed { url.stopAccessingSecurityScopedResource() }
+        }
+        let zipData = try Data(contentsOf: url)
+        let rawEntries = try StudyZipArchive.extractZip(data: zipData)
+
+        // フラット配置および単一トップフォルダ包みの両方を受け入れる
+        let normalized: [(name: String, data: Data)] = rawEntries.compactMap { entry in
+            let base = (entry.name as NSString).lastPathComponent
+            guard !base.isEmpty else { return nil }
+            return (name: base, data: entry.data)
+        }
+
+        guard let indexEntry = normalized.first(where: { $0.name == "notes.json" }) else {
+            throw BackupError.missingIndex
+        }
+        guard let decodedNotes = try? JSONDecoder().decode([NoteItem].self, from: indexEntry.data) else {
+            throw BackupError.corruptIndex
+        }
+        let folderCount: Int = {
+            guard let fEntry = normalized.first(where: { $0.name == "folders.json" }),
+                  let decodedFolders = try? JSONDecoder().decode([NoteFolder].self, from: fEntry.data) else {
+                return 0
+            }
+            return decodedFolders.count
+        }()
+        let totalBytes = normalized
+            .filter { $0.name != "manifest.json" }
+            .reduce(Int64(0)) { $0 + Int64($1.data.count) }
+        let summary = BackupSummary(
+            version: 1,
+            createdAt: Date(),
+            noteCount: decodedNotes.count,
+            folderCount: folderCount,
+            pdfCount: decodedNotes.filter(\.hasPDF).count,
+            totalBytes: totalBytes
+        )
+        return (normalized, summary)
+    }
+
+    func inspectBackupArchive(at url: URL) throws -> BackupSummary {
+        try validatedBackupEntries(from: url).summary
+    }
+
+    func restoreBackupArchive(at url: URL) throws -> BackupSummary {
+        let (entries, summary) = try validatedBackupEntries(from: url)
+        let fm = FileManager.default
+        let staging = fm.temporaryDirectory.appendingPathComponent("svp-restore-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: staging, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: staging) }
+
+        for entry in entries where entry.name != "manifest.json" {
+            let safeName = (entry.name as NSString).lastPathComponent
+            guard !safeName.isEmpty, safeName != ".", safeName != ".." else {
+                throw BackupError.unsafeEntry(entry.name)
+            }
+            let target = staging.appendingPathComponent(safeName)
+            try entry.data.write(to: target, options: .atomic)
+        }
+
+        // 既存データを消す前に staging が整っていることを保証済み
+        if let existing = try? fm.contentsOfDirectory(at: baseDirectory, includingPropertiesForKeys: nil) {
+            for item in existing {
+                try? fm.removeItem(at: item)
+            }
+        }
+        try fm.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
+        let stagedFiles = try fm.contentsOfDirectory(at: staging, includingPropertiesForKeys: nil)
+        for item in stagedFiles {
+            let dst = baseDirectory.appendingPathComponent(item.lastPathComponent)
+            try fm.copyItem(at: item, to: dst)
+        }
+
+        saveWorkItem?.cancel()
+        saveWorkItem = nil
+        dirtySplit.removeAll()
+        dirtyPDFPages.removeAll()
+        dirtyOverlay.removeAll()
+        pendingUpdatedAt.removeAll()
+        dirtyIndex = false
+        dirtyFolders = false
+        splitDrawings.removeAll()
+        overlayDrawings.removeAll()
+        pdfPageDrawings.removeAll()
+        screenshots.removeAll()
+        pdfDocuments.removeAll()
+        thumbnailCache.removeAll()
+
+        load()
+        thumbnailVersion &+= 1
+        return summary
+    }
+}
+
