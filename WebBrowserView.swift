@@ -2289,45 +2289,103 @@ final class WebViewModel: ObservableObject {
         }
     }
 
+    /// 紙面ビューアの読み込み完了後に実行する保留中のページジャンプ。
+    /// 「P234へ」やキーパッドで、メインが本棚など紙面ビューア以外だった場合に使う。
+    private var pendingPaperJumpPage: Int?
+    private var pendingPaperJumpToken = 0
+
+    /// メイン WebView が、開いている小問スライドと同じ本の紙面ビューアを開いているか。
+    /// ポップアップを閉じてそのままジャンプできるのはこの場合だけで、メインが本棚や
+    /// 別本の紙面のときはポップアップを閉じてもジャンプ先がなく本棚のままになる。
+    private func isMainWebViewOnSameBookPaperViewer() -> Bool {
+        guard let mainURL = webView?.url else { return false }
+        let mainStr = mainURL.absoluteString
+        guard AppConfig.studyPagePathKeywords.contains(where: { !$0.isEmpty && mainStr.contains($0) }) else { return false }
+        guard let popupURL = currentView?.url, popupURL !== mainURL else { return true }
+        let mainID = URLComponents(url: mainURL, resolvingAgainstBaseURL: false)?
+            .queryItems?.first(where: { $0.name == "id" })?.value ?? ""
+        let popupID = URLComponents(url: popupURL, resolvingAgainstBaseURL: false)?
+            .queryItems?.first(where: { $0.name == "id" })?.value ?? ""
+        if mainID.isEmpty || popupID.isEmpty { return true }
+        return mainID == popupID
+    }
+
+    /// メイン WebView の読み込み完了時に呼ばれる。紙面ビューアへ遷移させるために
+    /// 保留しておいたページジャンプがあれば、ビューアの初期化を待ってから実行する。
+    /// 紙面ビューア以外に着地した場合は保留を破棄する。
+    func mainWebViewDidFinishLoading() {
+        guard let page = pendingPaperJumpPage else { return }
+        let token = pendingPaperJumpToken
+        pendingPaperJumpPage = nil
+        guard token == jumpRequestToken,
+              let urlStr = webView?.url?.absoluteString,
+              AppConfig.studyPagePathKeywords.contains(where: { !$0.isEmpty && urlStr.contains($0) }) else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            guard let self = self, self.jumpRequestToken == token else { return }
+            self.runPageJumpChain(page: page, token: token)
+        }
+    }
+
     func jumpToPageNumber(_ page: Int) {
         guard page > 0 else { return }
         showTOCSheet = false
         jumpRequestToken &+= 1
         let token = jumpRequestToken
-        let runJump = { [weak self] in
+        if hasPopup {
+            if isMainWebViewOnSameBookPaperViewer() {
+                // 従来通り：ポップアップを閉じ、裏の紙面ビューアでジャンプする。
+                closePopup()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                    self?.runPageJumpChain(page: page, token: token)
+                }
+                return
+            }
+            // メインが本棚など紙面ビューア以外（または別本）の場合：小問スライドの
+            // 本の紙面 URL を組み立て、メインで読み込んでからジャンプする。
+            // 従来はポップアップを閉じるだけで、ジャンプ先のない本棚が残っていた。
+            if let popupURL = currentView?.url?.absoluteString,
+               let paperURL = StudyCodeEngine.buildDirectPaperURL(printPage: page, currentURL: popupURL) {
+                pendingPaperJumpPage = page
+                pendingPaperJumpToken = token
+                closePopup()
+                webView?.load(URLRequest(url: paperURL))
+                return
+            }
+            closePopup()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                self?.runPageJumpChain(page: page, token: token)
+            }
+            return
+        }
+        runPageJumpChain(page: page, token: token)
+    }
+
+    /// 紙面ビューア上でページジャンプ＋位置合わせを実行する（共通の実行チェーン）。
+    private func runPageJumpChain(page: Int, token: Int) {
+        guard jumpRequestToken == token else { return }
+        webView?.evaluateJavaScript(WebScripts.jumpToPage(pageNumber: page)) { [weak self] _, _ in
             guard let self = self, self.jumpRequestToken == token else { return }
-            self.webView?.evaluateJavaScript(WebScripts.jumpToPage(pageNumber: page)) { [weak self] _, _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
                 guard let self = self, self.jumpRequestToken == token else { return }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-                    guard let self = self, self.jumpRequestToken == token else { return }
-                    self.webView?.evaluateJavaScript(WebScripts.verifyAndAlignPageJS(targetPage: page, allowStepAdvance: true)) { [weak self] _, _ in
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { [weak self] in
+                self.webView?.evaluateJavaScript(WebScripts.verifyAndAlignPageJS(targetPage: page, allowStepAdvance: true)) { [weak self] _, _ in
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { [weak self] in
+                        guard let self = self, self.jumpRequestToken == token else { return }
+                        self.webView?.evaluateJavaScript(WebScripts.verifyAndAlignPageJS(targetPage: page, allowStepAdvance: false)) { [weak self] _, _ in
                             guard let self = self, self.jumpRequestToken == token else { return }
-                            self.webView?.evaluateJavaScript(WebScripts.verifyAndAlignPageJS(targetPage: page, allowStepAdvance: false)) { [weak self] _, _ in
+                            // ページ先頭がアプリの上部バーに隠れないよう、上部バー分だけ
+                            // 縦スクロールを上へずらす。横方向のページ合わせは触らない。
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
                                 guard let self = self, self.jumpRequestToken == token else { return }
-                                // ページ先頭がアプリの上部バーに隠れないよう、上部バー分だけ
-                                // 縦スクロールを上へずらす。横方向のページ合わせは触らない。
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-                                    guard let self = self, self.jumpRequestToken == token else { return }
-                                    let topInset = self.webView?.scrollView.contentInset.top ?? 0
-                                    self.webView?.evaluateJavaScript(
-                                        WebScripts.ensurePageTopVisibleJS(topInset: topInset),
-                                        completionHandler: nil
-                                    )
-                                }
+                                let topInset = self.webView?.scrollView.contentInset.top ?? 0
+                                self.webView?.evaluateJavaScript(
+                                    WebScripts.ensurePageTopVisibleJS(topInset: topInset),
+                                    completionHandler: nil
+                                )
                             }
                         }
                     }
                 }
             }
-        }
-        if hasPopup {
-            closePopup()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                runJump()
-            }
-        } else {
-            runJump()
         }
     }
 
@@ -3147,6 +3205,10 @@ struct StudyWebView: UIViewRepresentable {
                 parent.model.isLoading = false
             }
             updateNavigationState(webView)
+            if webView === self.webView {
+                // 紙面ビューアへの遷移待ちのページジャンプがあれば実行する。
+                parent.model.mainWebViewDidFinishLoading()
+            }
             if let url = webView.url, let host = url.host?.lowercased() {
                 StudyCodeEngine.learn(from: url.absoluteString)
                 if AppConfig.cookieDomains.contains(where: { !$0.isEmpty && host.contains($0.lowercased()) }) {
