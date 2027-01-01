@@ -236,6 +236,10 @@ private final class AppSettingsStore: ObservableObject {
     }
 }
 
+private struct BinderManagerTarget: Identifiable {
+    let id: UUID
+}
+
 struct ContentView: View {
     @StateObject private var store = NoteStore()
     @StateObject private var webModel = WebViewModel()
@@ -305,7 +309,7 @@ struct ContentView: View {
     @State private var showAssignmentSheet = false
     @State private var activeAssignmentID: UUID? = nil
     @State private var activeBinderID: UUID? = nil
-    @State private var showBinderManagerSheet = false
+    @State private var presentedBinderManager: BinderManagerTarget? = nil
     @State private var pdfImportError: String? = nil
     @State private var shareItems: [Any] = []
     @State private var showShareSheet = false
@@ -574,6 +578,15 @@ struct ContentView: View {
                             if mode == .overlay {
                                 modeRaw = WorkspaceMode.split.rawValue
                             }
+                            if target.hasPDF && !(target.pdfAssignmentItems ?? []).isEmpty {
+                                _ = store.ensureAssignmentSheets(
+                                    for: target.id,
+                                    paperStyle: .grid,
+                                    paperSize: .a4,
+                                    isLandscape: false,
+                                    workspaceMode: preservedMode
+                                )
+                            }
                             preserveWorkspaceOnNextSelect = true
                             let label = item?.label
                             let itemID = item?.id
@@ -630,19 +643,20 @@ struct ContentView: View {
                 ShareActivityView(items: shareItems)
             }
         }
-        .sheet(isPresented: $showBinderManagerSheet) {
-            if let bid = activeBinderID, store.notes.contains(where: { $0.id == bid && $0.isBinder }) {
+        .sheet(item: $presentedBinderManager) { target in
+            if store.notes.contains(where: { $0.id == target.id && $0.isBinder }) {
                 BinderManagerSheet(
                     store: store,
-                    binderID: bid,
+                    binderID: target.id,
                     onSelectSheet: { sid in
+                        activeBinderID = target.id
                         preserveWorkspaceOnNextSelect = true
                         store.select(sid)
-                        showBinderManagerSheet = false
+                        presentedBinderManager = nil
                     },
                     onUngroup: {
                         activeBinderID = nil
-                        showBinderManagerSheet = false
+                        presentedBinderManager = nil
                     }
                 )
             }
@@ -756,7 +770,7 @@ struct ContentView: View {
                         if isStandaloneWebOnly {
                             webNavigationButtons
                         } else {
-                            // 1: 元に戻す・やり直す・ツールパレット
+                            // 1: 元に戻す・やり直す・ツールパレット（ルーズリーフ時は削除ゴミ箱もここに配置）
                             HStack(spacing: 2) {
                                 iconButton(systemImage: "arrow.uturn.backward", label: "元に戻す") {
                                     activeController.undo()
@@ -769,6 +783,19 @@ struct ContentView: View {
                                     label: toolPicker.isVisible ? "ツールピッカーを隠す" : "ツールピッカーを表示"
                                 ) {
                                     toolPicker.toggleVisibility()
+                                }
+                                if store.selectedNote?.isScratchpad == true && mode != .overlay {
+                                    Button {
+                                        showClearConfirm = true
+                                    } label: {
+                                        Image(systemName: "trash")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundColor(.red)
+                                            .frame(width: 36, height: 36)
+                                            .contentShape(Circle())
+                                    }
+                                    .buttonStyle(SVPTapButtonStyle())
+                                    .accessibilityLabel("書き込みを全消去")
                                 }
                             }
                             .padding(.horizontal, 6)
@@ -884,6 +911,11 @@ struct ContentView: View {
                         exportCurrentNotePDF()
                     } label: {
                         Label("PDF 書き出し", systemImage: "square.and.arrow.up")
+                    }
+                    Button {
+                        exportCurrentNotePackage()
+                    } label: {
+                        Label("独自形式で書き出し (.svpkg)", systemImage: "archivebox")
                     }
                     Divider()
                     Button {
@@ -1420,9 +1452,17 @@ struct ContentView: View {
                 if let note = store.selectedNote {
                     let hasPDF = note.hasPDF
                     let hasReturnTarget = (note.returnNoteID.flatMap { rid in store.notes.contains(where: { $0.id == rid }) ? rid : nil }) != nil
-                    let activeBinder = activeBinderID.flatMap { bid in store.notes.first(where: { $0.id == bid && $0.isBinder }) }
-                    let showBottomNoteBar = hasPDF || hasReturnTarget || activeBinder != nil
-                    let noteBottomBarHeight: CGFloat = showBottomNoteBar ? (62 + bottomInset) : 0
+                    let activeBinder: NoteItem? = {
+                        if let bid = activeBinderID, let b = store.notes.first(where: { $0.id == bid && $0.isBinder }) {
+                            return b
+                        }
+                        if note.isBinder { return note }
+                        return store.binderContaining(note.id)
+                    }()
+                    let noteBaseTopInset: CGFloat = noteFrame.minY <= 1 ? topToolbarHeight : 0
+                    let showTopNoteBar = !hasPDF && (activeBinder != nil || hasReturnTarget)
+                    let noteTopBarHeight: CGFloat = showTopNoteBar ? 54 : 0
+                    let noteBottomBarHeight: CGFloat = hasPDF ? (62 + bottomInset) : 0
                     let adjustedNoteFrame = noteFrame
                     let sheetPointSize = hasPDF ? nil : note.paperSheetPointSize()
                     let canvasIdentity = "\(note.id.uuidString)-\(note.pdfDisplayMode.rawValue)-\(note.pdfDisplayMode == .paged ? note.pdfCurrentPage : -1)-\(note.paperSize?.rawValue ?? "u")-\(note.isLandscapePaper == true ? "L" : "P")"
@@ -1440,7 +1480,7 @@ struct ContentView: View {
                         pdfCurrentPage: note.pdfCurrentPage,
                         pdfCanonicalWidth: note.pdfCanonicalWidth,
                         drawingPolicy: currentDrawingPolicy,
-                        topContentInset: noteFrame.minY <= 1 ? topToolbarHeight : 0,
+                        topContentInset: noteBaseTopInset + noteTopBarHeight,
                         isTransformMode: isTransformMode,
                         pasteRequestToken: pasteRequestToken,
                         controller: splitCanvas,
@@ -1498,14 +1538,14 @@ struct ContentView: View {
                             .frame(width: max(noteFrame.width, 1), height: noteBottomBarHeight)
                             .position(x: noteFrame.midX, y: noteFrame.maxY - noteBottomBarHeight / 2)
                     } else if let binder = activeBinder {
-                        binderControlBar(binder: binder, currentSheet: note, bottomInset: bottomInset)
-                            .frame(width: max(noteFrame.width, 1), height: noteBottomBarHeight)
-                            .position(x: noteFrame.midX, y: noteFrame.maxY - noteBottomBarHeight / 2)
+                        binderControlBar(binder: binder, currentSheet: note)
+                            .frame(width: max(noteFrame.width, 1), height: noteTopBarHeight)
+                            .position(x: noteFrame.midX, y: noteFrame.minY + noteBaseTopInset + noteTopBarHeight / 2)
                     } else if let returnID = note.returnNoteID,
                               store.notes.contains(where: { $0.id == returnID }) {
-                        scratchpadControlBar(note: note, returnID: returnID, bottomInset: bottomInset)
-                            .frame(width: max(noteFrame.width, 1), height: noteBottomBarHeight)
-                            .position(x: noteFrame.midX, y: noteFrame.maxY - noteBottomBarHeight / 2)
+                        scratchpadControlBar(note: note, returnID: returnID)
+                            .frame(width: max(noteFrame.width, 1), height: noteTopBarHeight)
+                            .position(x: noteFrame.midX, y: noteFrame.minY + noteBaseTopInset + noteTopBarHeight / 2)
                     }
                 } else {
                     VStack(spacing: 14) {
@@ -2045,131 +2085,132 @@ struct ContentView: View {
         store.removeScreenshot(for: id)
     }
 
-    private func binderControlBar(binder: NoteItem, currentSheet: NoteItem, bottomInset: CGFloat) -> some View {
+    private func binderControlBar(binder: NoteItem, currentSheet: NoteItem) -> some View {
         let sheets = store.binderSheets(for: binder.id)
         let currentIndex = sheets.firstIndex(where: { $0.id == currentSheet.id }) ?? 0
         let canPrev = currentIndex > 0
         let canNext = currentIndex + 1 < sheets.count
 
-        return SVPGlassContainer(spacing: 8) {
-            HStack(spacing: 8) {
-                // 前後シート移動
-                HStack(spacing: 2) {
-                    Button {
-                        guard canPrev else { return }
-                        let target = sheets[currentIndex - 1].id
-                        preserveWorkspaceOnNextSelect = true
-                        store.select(target)
-                    } label: {
-                        Image(systemName: "chevron.left")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(width: 38, height: 38)
-                            .foregroundColor(canPrev ? .primary : .secondary)
-                            .opacity(canPrev ? 1 : 0.35)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(SVPTapButtonStyle())
-                    .disabled(!canPrev)
-
-                    Text("\(sheets.isEmpty ? 0 : currentIndex + 1)/\(sheets.count)")
-                        .font(.caption.weight(.bold).monospacedDigit())
-                        .foregroundColor(.primary)
-                        .padding(.horizontal, 4)
-
-                    Button {
-                        guard canNext else { return }
-                        let target = sheets[currentIndex + 1].id
-                        preserveWorkspaceOnNextSelect = true
-                        store.select(target)
-                    } label: {
-                        Image(systemName: "chevron.right")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(width: 38, height: 38)
-                            .foregroundColor(canNext ? .primary : .secondary)
-                            .opacity(canNext ? 1 : 0.35)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(SVPTapButtonStyle())
-                    .disabled(!canNext)
-                }
-                .padding(.horizontal, 4)
-                .frame(height: 46)
-                .svpGlassCapsule()
-
-                // シート番号 / タイトル横スクロール
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(Array(sheets.enumerated()), id: \.element.id) { idx, sheet in
-                            let isActive = sheet.id == currentSheet.id
-                            Button {
-                                preserveWorkspaceOnNextSelect = true
-                                store.select(sheet.id)
-                            } label: {
-                                Text("\(idx + 1). \(sheet.title)")
-                                    .font(.caption.weight(isActive ? .bold : .medium))
-                                    .lineLimit(1)
-                                    .padding(.horizontal, 12)
-                                    .frame(height: 36)
-                                    .background(
-                                        isActive ? Color.teal : Color.clear,
-                                        in: Capsule()
-                                    )
-                                    .foregroundColor(isActive ? .white : .primary)
-                                    .contentShape(Capsule())
-                            }
-                            .buttonStyle(SVPTapButtonStyle())
-                        }
-                    }
-                    .padding(.horizontal, 6)
-                }
-                .frame(height: 46)
-                .svpGlassCapsule()
-
-                // シート追加（ボタン領域をガラス装飾から独立させて確実に反応させる）
+        return HStack(spacing: 8) {
+            // 前後シート移動
+            HStack(spacing: 2) {
                 Button {
-                    let style = currentSheet.paperStyle
-                    let size = currentSheet.paperSize ?? .a4
-                    let land = currentSheet.isLandscapePaper ?? false
-                    let keptMode = mode
-                    if let newID = store.addSheet(to: binder.id, paperStyle: style, paperSize: size, isLandscape: land) {
-                        store.setWorkspaceMode(keptMode, for: newID)
-                        activeBinderID = binder.id
-                        preserveWorkspaceOnNextSelect = true
-                        store.select(newID)
-                        showToast("シートを追加しました")
-                    }
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.body.weight(.semibold))
-                        .foregroundColor(.teal)
-                        .frame(width: 46, height: 46)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(SVPTapButtonStyle())
-                .svpGlassCircle()
-                .accessibilityLabel("シートを追加")
-
-                // バインダー管理
-                Button {
+                    guard canPrev else { return }
+                    let target = sheets[currentIndex - 1].id
                     activeBinderID = binder.id
-                    showBinderManagerSheet = true
+                    preserveWorkspaceOnNextSelect = true
+                    store.select(target)
                 } label: {
-                    Image(systemName: "list.bullet")
-                        .font(.body.weight(.semibold))
-                        .foregroundColor(.primary)
-                        .frame(width: 46, height: 46)
+                    Image(systemName: "chevron.left")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(width: 34, height: 36)
+                        .foregroundColor(canPrev ? .primary : .secondary)
+                        .opacity(canPrev ? 1 : 0.35)
                         .contentShape(Circle())
                 }
                 .buttonStyle(SVPTapButtonStyle())
-                .svpGlassCircle()
-                .accessibilityLabel("バインダーを管理")
+                .disabled(!canPrev)
+
+                Text("\(sheets.isEmpty ? 0 : currentIndex + 1)/\(sheets.count)")
+                    .font(.caption.weight(.bold).monospacedDigit())
+                    .foregroundColor(.primary)
+                    .padding(.horizontal, 4)
+
+                Button {
+                    guard canNext else { return }
+                    let target = sheets[currentIndex + 1].id
+                    activeBinderID = binder.id
+                    preserveWorkspaceOnNextSelect = true
+                    store.select(target)
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(width: 34, height: 36)
+                        .foregroundColor(canNext ? .primary : .secondary)
+                        .opacity(canNext ? 1 : 0.35)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(SVPTapButtonStyle())
+                .disabled(!canNext)
             }
-            .padding(.horizontal, 12)
-            .padding(.top, 8)
-            .padding(.bottom, 8 + bottomInset)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.horizontal, 4)
+            .frame(height: 40)
+            .svpGlassCapsule()
+
+            // シート番号 / タイトル横スクロール
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(Array(sheets.enumerated()), id: \.element.id) { idx, sheet in
+                        let isActive = sheet.id == currentSheet.id
+                        Button {
+                            activeBinderID = binder.id
+                            preserveWorkspaceOnNextSelect = true
+                            store.select(sheet.id)
+                        } label: {
+                            Text("\(idx + 1). \(sheet.title)")
+                                .font(.caption.weight(isActive ? .bold : .medium))
+                                .lineLimit(1)
+                                .padding(.horizontal, 12)
+                                .frame(height: 32)
+                                .background(
+                                    isActive ? Color.teal : Color.clear,
+                                    in: Capsule()
+                                )
+                                .foregroundColor(isActive ? .white : .primary)
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(SVPTapButtonStyle())
+                    }
+                }
+                .padding(.horizontal, 6)
+            }
+            .frame(height: 40)
+            .svpGlassCapsule()
+
+            // シート追加（ガラス装飾を label 内側に置き、タップ領域を 100% ネイティブ維持）
+            Button {
+                let style = currentSheet.paperStyle
+                let size = currentSheet.paperSize ?? .a4
+                let land = currentSheet.isLandscapePaper ?? false
+                let keptMode = mode
+                if let newID = store.addSheet(to: binder.id, paperStyle: style, paperSize: size, isLandscape: land) {
+                    store.setWorkspaceMode(keptMode, for: newID)
+                    activeBinderID = binder.id
+                    preserveWorkspaceOnNextSelect = true
+                    store.select(newID)
+                    showToast("シートを追加しました")
+                }
+            } label: {
+                Image(systemName: "plus")
+                    .font(.body.weight(.semibold))
+                    .foregroundColor(.teal)
+                    .frame(width: 40, height: 40)
+                    .svpGlassCircle(interactive: true)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(SVPTapButtonStyle())
+            .accessibilityLabel("シートを追加")
+
+            // バインダー管理（item ベース sheet で確実に開く）
+            Button {
+                activeBinderID = binder.id
+                presentedBinderManager = BinderManagerTarget(id: binder.id)
+            } label: {
+                Image(systemName: "list.bullet")
+                    .font(.body.weight(.semibold))
+                    .foregroundColor(.primary)
+                    .frame(width: 40, height: 40)
+                    .svpGlassCircle(interactive: true)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(SVPTapButtonStyle())
+            .accessibilityLabel("バインダーを管理")
         }
-        .svpGlassBar()
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background {
+            barGlassBackdrop(isDark: effectiveIsDark, includeTopSafeArea: false, showBottomHairline: true)
+        }
     }
 
     private func notePDFControlBar(note: NoteItem, bottomInset: CGFloat) -> some View {
@@ -2392,6 +2433,15 @@ struct ContentView: View {
             if mode == .overlay {
                 modeRaw = WorkspaceMode.split.rawValue
             }
+            if parentNote.hasPDF && !allItems.isEmpty {
+                _ = store.ensureAssignmentSheets(
+                    for: parentNoteID,
+                    paperStyle: .grid,
+                    paperSize: .a4,
+                    isLandscape: false,
+                    workspaceMode: preservedMode
+                )
+            }
             preserveWorkspaceOnNextSelect = true
             let leafID = store.openOrCreateScratchpad(
                 for: parentNoteID,
@@ -2444,6 +2494,15 @@ struct ContentView: View {
         }
         preserveWorkspaceOnNextSelect = true
         let targetStyle: PaperStyle = current.hasPDF ? .grid : current.paperStyle
+        if current.hasPDF && !(current.pdfAssignmentItems ?? []).isEmpty {
+            _ = store.ensureAssignmentSheets(
+                for: current.id,
+                paperStyle: targetStyle,
+                paperSize: .a4,
+                isLandscape: false,
+                workspaceMode: preservedMode
+            )
+        }
         if current.hasPDF,
            let aid = activeAssignmentID,
            let item = current.pdfAssignmentItems?.first(where: { $0.id == aid }) {
@@ -2455,6 +2514,16 @@ struct ContentView: View {
             )
             store.setWorkspaceMode(preservedMode, for: store.selectedNoteID)
             showToast("\(item.label) のルーズリーフを開きました")
+        } else if current.hasPDF, let firstItem = current.pdfAssignmentItems?.first {
+            activeAssignmentID = firstItem.id
+            store.openOrCreateScratchpad(
+                for: current.id,
+                assignmentItemID: firstItem.id,
+                label: firstItem.label,
+                paperStyle: targetStyle
+            )
+            store.setWorkspaceMode(preservedMode, for: store.selectedNoteID)
+            showToast("\(firstItem.label) のルーズリーフを開きました")
         } else {
             store.openOrCreateScratchpad(for: current.id, paperStyle: targetStyle)
             store.setWorkspaceMode(preservedMode, for: store.selectedNoteID)
@@ -2476,7 +2545,7 @@ struct ContentView: View {
         showToast("貼る範囲をドラッグして離してください")
     }
 
-    private func scratchpadControlBar(note: NoteItem, returnID: UUID, bottomInset: CGFloat) -> some View {
+    private func scratchpadControlBar(note: NoteItem, returnID: UUID) -> some View {
         let returnNote = store.notes.first(where: { $0.id == returnID })
         let returnTitle = returnNote?.title ?? "元のノート"
         let hasParentPDF = returnNote?.hasPDF == true
@@ -2487,308 +2556,212 @@ struct ContentView: View {
             return assignItems.firstIndex(where: { $0.id == aid })
         }()
         let activeItem: AssignmentItem? = activeIndex.map { assignItems[$0] }
-        let prevItem: AssignmentItem? = {
-            guard let idx = activeIndex, idx > 0 else { return nil }
-            return assignItems[idx - 1]
-        }()
-        let nextItem: AssignmentItem? = {
-            guard hasParentPDF, !assignItems.isEmpty else { return nil }
-            if let idx = activeIndex, idx + 1 < assignItems.count {
-                return assignItems[idx + 1]
-            }
-            if activeIndex == nil {
-                return assignItems.first(where: { !$0.isDone })
-            }
-            return nil
-        }()
         let assignLabel: String = {
             if assignItems.isEmpty { return "課題" }
             return "\(assignItems.filter(\.isDone).count)/\(assignItems.count)"
         }()
-        let siblingSheets = store.notes
-            .filter { $0.returnNoteID == returnID }
-            .sorted { $0.createdAt < $1.createdAt }
-        let siblingIndex = siblingSheets.firstIndex(where: { $0.id == note.id }) ?? 0
-        let canSiblingPrev = siblingIndex > 0
-        let canSiblingNext = siblingIndex + 1 < siblingSheets.count
-        return SVPGlassContainer(spacing: 8) {
-            HStack(spacing: 6) {
-                Button {
-                    store.flush()
-                    pendingPasteAfterSwitch = false
-                    preserveWorkspaceOnNextSelect = true
-                    store.select(returnID)
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "chevron.left")
-                            .font(.subheadline.weight(.bold))
-                        Text(returnTitle)
-                            .font(.subheadline.weight(.semibold))
-                            .lineLimit(1)
-                    }
-                    .padding(.horizontal, 12)
-                    .frame(height: 46)
-                    .foregroundColor(.primary)
-                    .contentShape(Capsule())
+        // 課題の問題順に並んだルーズリーフシート列
+        let orderedSheets: [NoteItem] = {
+            guard hasParentPDF else { return [] }
+            var list: [NoteItem] = []
+            for item in assignItems {
+                if let match = store.notes.first(where: { $0.returnNoteID == returnID && $0.assignmentItemID == item.id }) {
+                    list.append(match)
                 }
-                .buttonStyle(SVPTapButtonStyle())
-                .svpGlassCapsule()
+            }
+            let extras = store.notes
+                .filter { $0.returnNoteID == returnID && $0.assignmentItemID == nil }
+                .sorted { $0.createdAt < $1.createdAt }
+            list.append(contentsOf: extras)
+            return list
+        }()
+        let sheetIndex = orderedSheets.firstIndex(where: { $0.id == note.id }) ?? 0
+        let canSheetPrev = sheetIndex > 0
+        let canSheetNext = sheetIndex + 1 < orderedSheets.count
 
-                // バインダー風のシート送り・タブ一覧・＋追加（課題でも使用可能）
-                if hasParentPDF {
-                    HStack(spacing: 2) {
-                        Button {
-                            guard canSiblingPrev else { return }
-                            preserveWorkspaceOnNextSelect = true
-                            store.select(siblingSheets[siblingIndex - 1].id)
-                        } label: {
-                            Image(systemName: "chevron.left")
-                                .font(.caption.weight(.bold))
-                                .frame(width: 32, height: 38)
-                                .foregroundColor(canSiblingPrev ? .primary : .secondary)
-                                .opacity(canSiblingPrev ? 1 : 0.35)
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(SVPTapButtonStyle())
-                        .disabled(!canSiblingPrev)
+        return HStack(spacing: 8) {
+            Button {
+                store.flush()
+                pendingPasteAfterSwitch = false
+                preserveWorkspaceOnNextSelect = true
+                store.select(returnID)
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "chevron.left")
+                        .font(.subheadline.weight(.bold))
+                    Text(returnTitle)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 40)
+                .foregroundColor(.primary)
+                .svpGlassCapsule(interactive: true)
+                .contentShape(Capsule())
+            }
+            .buttonStyle(SVPTapButtonStyle())
 
-                        Text("\(siblingSheets.isEmpty ? 0 : siblingIndex + 1)/\(siblingSheets.count)")
-                            .font(.caption.weight(.bold).monospacedDigit())
-                            .foregroundColor(.primary)
-                            .padding(.horizontal, 3)
-
-                        Button {
-                            guard canSiblingNext else { return }
-                            preserveWorkspaceOnNextSelect = true
-                            store.select(siblingSheets[siblingIndex + 1].id)
-                        } label: {
-                            Image(systemName: "chevron.right")
-                                .font(.caption.weight(.bold))
-                                .frame(width: 32, height: 38)
-                                .foregroundColor(canSiblingNext ? .primary : .secondary)
-                                .opacity(canSiblingNext ? 1 : 0.35)
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(SVPTapButtonStyle())
-                        .disabled(!canSiblingNext)
-                    }
-                    .padding(.horizontal, 4)
-                    .frame(height: 46)
-                    .svpGlassCapsule()
-
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            ForEach(Array(siblingSheets.enumerated()), id: \.element.id) { idx, sheet in
-                                let isActive = sheet.id == note.id
-                                Button {
-                                    preserveWorkspaceOnNextSelect = true
-                                    store.select(sheet.id)
-                                } label: {
-                                    Text("\(idx + 1). \(sheet.title)")
-                                        .font(.caption.weight(isActive ? .bold : .medium))
-                                        .lineLimit(1)
-                                        .padding(.horizontal, 10)
-                                        .frame(height: 36)
-                                        .background(isActive ? Color.teal : Color.clear, in: Capsule())
-                                        .foregroundColor(isActive ? .white : .primary)
-                                        .contentShape(Capsule())
-                                }
-                                .buttonStyle(SVPTapButtonStyle())
-                            }
-                        }
-                        .padding(.horizontal, 6)
-                    }
-                    .frame(height: 46)
-                    .svpGlassCapsule()
-
+            // 課題ページ送り（< 1/N > のみシンプルに表示し、タブ一覧・＋は廃止）
+            if hasParentPDF && !orderedSheets.isEmpty {
+                HStack(spacing: 2) {
                     Button {
-                        let keptMode: WorkspaceMode = (mode == .overlay) ? .split : mode
+                        guard canSheetPrev else { return }
+                        let target = orderedSheets[sheetIndex - 1]
                         preserveWorkspaceOnNextSelect = true
-                        let label = activeItem?.label
-                        let nextNum = siblingSheets.count + 1
-                        let newID = store.addAssignmentSheet(
-                            for: returnID,
-                            assignmentItemID: activeItem?.id,
-                            title: label.map { "\($0) (\(nextNum))" } ?? "\(returnTitle) リーフ \(nextNum)",
-                            paperStyle: note.paperStyle,
-                            paperSize: note.paperSize ?? .a4,
-                            isLandscape: note.isLandscapePaper ?? false,
-                            workspaceMode: keptMode,
-                            folderID: returnNote?.folderID
-                        )
-                        store.select(newID)
-                        showToast("課題シートを追加しました")
+                        store.select(target.id)
+                        activeAssignmentID = target.assignmentItemID
+                        if let aid = target.assignmentItemID,
+                           let item = assignItems.first(where: { $0.id == aid }) {
+                            store.setPDFPage(item.pdfPageIndex, for: returnID)
+                        }
                     } label: {
-                        Image(systemName: "plus")
-                            .font(.body.weight(.semibold))
-                            .foregroundColor(.teal)
-                            .frame(width: 44, height: 44)
+                        Image(systemName: "chevron.left")
+                            .font(.caption.weight(.bold))
+                            .frame(width: 32, height: 34)
+                            .foregroundColor(canSheetPrev ? .primary : .secondary)
+                            .opacity(canSheetPrev ? 1 : 0.35)
                             .contentShape(Circle())
                     }
                     .buttonStyle(SVPTapButtonStyle())
-                    .svpGlassCircle()
-                    .accessibilityLabel("課題用シートを追加")
+                    .disabled(!canSheetPrev)
+
+                    Text("\(sheetIndex + 1)/\(orderedSheets.count)")
+                        .font(.caption.weight(.bold).monospacedDigit())
+                        .foregroundColor(.primary)
+                        .padding(.horizontal, 4)
+
+                    Button {
+                        guard canSheetNext else { return }
+                        let target = orderedSheets[sheetIndex + 1]
+                        preserveWorkspaceOnNextSelect = true
+                        store.select(target.id)
+                        activeAssignmentID = target.assignmentItemID
+                        if let aid = target.assignmentItemID,
+                           let item = assignItems.first(where: { $0.id == aid }) {
+                            store.setPDFPage(item.pdfPageIndex, for: returnID)
+                        }
+                    } label: {
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.bold))
+                            .frame(width: 32, height: 34)
+                            .foregroundColor(canSheetNext ? .primary : .secondary)
+                            .opacity(canSheetNext ? 1 : 0.35)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(SVPTapButtonStyle())
+                    .disabled(!canSheetNext)
                 }
+                .padding(.horizontal, 4)
+                .frame(height: 40)
+                .svpGlassCapsule()
+            }
 
-                Spacer(minLength: 2)
+            Spacer(minLength: 4)
 
-                // 元の PDF が課題付きなら、ルーズリーフから 1タップで「完了✓」「◀ 前」「次 ▶」「課題リスト」
-                if hasParentPDF {
-                    HStack(spacing: 2) {
-                        if let prev = prevItem {
-                            Button {
-                                jumpToAssignmentItem(prev, parentNoteID: returnID, openInScratchpad: true)
-                            } label: {
-                                Image(systemName: "chevron.left")
-                                    .font(.caption.weight(.bold))
-                                    .foregroundColor(.primary)
-                                    .frame(width: 30, height: 38)
-                                    .contentShape(Capsule())
-                            }
-                            .buttonStyle(SVPTapButtonStyle())
-                            .accessibilityLabel("前の問題 \(prev.label) へ移動")
-                        }
-
-                        if let active = activeItem {
-                            Button {
-                                store.toggleAssignmentDone(active.id, for: returnID)
-                                showToast(active.isDone ? "\(active.label) を未完了に戻しました" : "\(active.label) を完了にしました！")
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: active.isDone ? "checkmark.circle.fill" : "circle")
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundColor(active.isDone ? .green : .secondary)
-                                    Text(active.label)
-                                        .font(.caption.weight(.bold))
-                                        .foregroundColor(active.isDone ? .green : .primary)
-                                        .lineLimit(1)
-                                        .fixedSize(horizontal: true, vertical: false)
-                                }
-                                .padding(.horizontal, 8)
-                                .frame(height: 38)
-                                .contentShape(Capsule())
-                            }
-                            .buttonStyle(SVPTapButtonStyle())
-                            .accessibilityLabel("\(active.label) を完了切り替え")
-                        }
-
+            if hasParentPDF {
+                HStack(spacing: 4) {
+                    if let active = activeItem {
                         Button {
-                            showAssignmentSheet = true
+                            store.toggleAssignmentDone(active.id, for: returnID)
+                            showToast(active.isDone ? "\(active.label) を未完了に戻しました" : "\(active.label) を完了にしました！")
                         } label: {
                             HStack(spacing: 4) {
-                                Image(systemName: "checklist")
+                                Image(systemName: active.isDone ? "checkmark.circle.fill" : "circle")
                                     .font(.subheadline.weight(.semibold))
-                                Text(assignLabel)
+                                    .foregroundColor(active.isDone ? .green : .secondary)
+                                Text(active.label)
                                     .font(.caption.weight(.bold))
+                                    .foregroundColor(active.isDone ? .green : .primary)
                                     .lineLimit(1)
                                     .fixedSize(horizontal: true, vertical: false)
                             }
-                            .foregroundColor(assignItems.isEmpty ? .primary : .accentColor)
                             .padding(.horizontal, 8)
-                            .frame(height: 38)
+                            .frame(height: 34)
                             .contentShape(Capsule())
                         }
                         .buttonStyle(SVPTapButtonStyle())
-                        .accessibilityLabel("課題リストを開く")
-
-                        if let next = nextItem {
-                            Button {
-                                jumpToAssignmentItem(next, parentNoteID: returnID, openInScratchpad: true)
-                            } label: {
-                                HStack(spacing: 3) {
-                                    Text("次へ")
-                                        .font(.caption.weight(.bold))
-                                        .lineLimit(1)
-                                        .fixedSize(horizontal: true, vertical: false)
-                                    Image(systemName: "chevron.right")
-                                        .font(.caption.weight(.bold))
-                                }
-                                .foregroundColor(.white)
-                                .padding(.horizontal, 10)
-                                .frame(height: 34)
-                                .background(Color.accentColor, in: Capsule())
-                                .contentShape(Capsule())
-                            }
-                            .buttonStyle(SVPTapButtonStyle())
-                            .padding(.trailing, 2)
-                            .accessibilityLabel("次の問題 \(next.label) へ移動")
-                        }
                     }
-                    .padding(4)
-                    .frame(height: 46)
-                    .svpGlassCapsule()
-                }
-
-                // 消去 ｜ 元へ貼付 を 1 つの統合カプセルに結合
-                HStack(spacing: 4) {
-                    Button {
-                        showClearConfirm = true
-                    } label: {
-                        Group {
-                            if hasParentPDF {
-                                Image(systemName: "trash")
-                                    .font(.subheadline.weight(.semibold))
-                                    .frame(width: 38, height: 38)
-                            } else {
-                                HStack(spacing: 5) {
-                                    Image(systemName: "trash")
-                                        .font(.subheadline.weight(.semibold))
-                                    Text("消去")
-                                        .font(.subheadline.weight(.semibold))
-                                        .lineLimit(1)
-                                        .fixedSize(horizontal: true, vertical: false)
-                                }
-                                .padding(.horizontal, 12)
-                                .frame(height: 38)
-                            }
-                        }
-                        .foregroundColor(.red)
-                        .contentShape(Capsule())
-                    }
-                    .buttonStyle(SVPTapButtonStyle())
-                    .accessibilityLabel("書き込みを消去")
 
                     Button {
-                        pasteScratchpadIntoReturnNote(note: note, returnID: returnID)
+                        showAssignmentSheet = true
                     } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "doc.on.clipboard.fill")
-                                .font(.subheadline.weight(.bold))
-                            Text(hasParentPDF ? "元へ貼付" : "元のノートに貼付")
-                                .font(.subheadline.weight(.bold))
+                        HStack(spacing: 4) {
+                            Image(systemName: "checklist")
+                                .font(.subheadline.weight(.semibold))
+                            Text(assignLabel)
+                                .font(.caption.weight(.bold))
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
                         }
-                        .padding(.horizontal, hasParentPDF ? 12 : 14)
-                        .frame(height: 38)
-                        .background(svpPasteGreen, in: Capsule())
-                        .foregroundColor(.white)
+                        .foregroundColor(assignItems.isEmpty ? .primary : .accentColor)
+                        .padding(.horizontal, 8)
+                        .frame(height: 34)
                         .contentShape(Capsule())
                     }
                     .buttonStyle(SVPTapButtonStyle())
+                    .accessibilityLabel("課題リストを開く")
                 }
-                .padding(4)
-                .frame(height: 46)
+                .padding(.horizontal, 4)
+                .frame(height: 40)
                 .svpGlassCapsule()
             }
+
+            // 削除ゴミ箱ボタンは上部ツールバーへ移動済み。ここには「元へ貼付」だけスッキリ残す
+            Button {
+                pasteScratchpadIntoReturnNote(note: note, returnID: returnID)
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "doc.on.clipboard.fill")
+                        .font(.subheadline.weight(.bold))
+                    Text(hasParentPDF ? "元へ貼付" : "元のノートに貼付")
+                        .font(.subheadline.weight(.bold))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 38)
+                .background(svpPasteGreen, in: Capsule())
+                .foregroundColor(.white)
+                .contentShape(Capsule())
+            }
+            .buttonStyle(SVPTapButtonStyle())
         }
-        .padding(.horizontal, 10)
-        .padding(.top, 8)
-        .padding(.bottom, 8 + bottomInset)
+        .padding(.horizontal, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .svpGlassBar()
+        .background {
+            barGlassBackdrop(isDark: effectiveIsDark, includeTopSafeArea: false, showBottomHairline: true)
+        }
     }
 
     private func exportCurrentNotePDF() {
         guard let note = store.selectedNote else { return }
         let activeBinder = activeBinderID.flatMap { bid in
             store.notes.first(where: { $0.id == bid && $0.isBinder })
-        }
+        } ?? store.binderContaining(note.id) ?? (note.isBinder ? note : nil)
         if let url = store.exportPDF(for: note, binder: activeBinder, canvasWidth: lastNotePaneWidth) {
             shareItems = [url]
             showShareSheet = true
         } else {
             pdfImportError = "PDF の書き出しに失敗しました"
+        }
+    }
+
+    private func exportCurrentNotePackage() {
+        guard let note = store.selectedNote else { return }
+        let activeBinder = activeBinderID.flatMap { bid in
+            store.notes.first(where: { $0.id == bid && $0.isBinder })
+        } ?? store.binderContaining(note.id) ?? (note.isBinder ? note : nil)
+        let exportedURL: URL?
+        if let b = activeBinder {
+            exportedURL = store.exportPackage(binderID: b.id)
+        } else {
+            exportedURL = store.exportPackage(noteID: note.id)
+        }
+        if let url = exportedURL {
+            shareItems = [url]
+            showShareSheet = true
+        } else {
+            pdfImportError = "独自形式の書き出しに失敗しました"
         }
     }
 

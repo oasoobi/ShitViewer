@@ -289,6 +289,10 @@ struct NoteItem: Identifiable, Codable, Equatable {
         returnNoteID != nil || isStandaloneLooseLeaf == true
     }
 
+    var isNoteScratchpad: Bool {
+        returnNoteID != nil
+    }
+
     init(
         id: UUID = UUID(),
         title: String,
@@ -584,6 +588,17 @@ final class NoteStore: ObservableObject {
 
     // MARK: バインダー（複数ルーズリーフの結合・管理）
 
+    /// いずれかのバインダーに所属しているシート ID の集合
+    var sheetIDsInBinders: Set<UUID> {
+        var ids = Set<UUID>()
+        for note in notes {
+            if let list = note.binderSheetIDs {
+                ids.formUnion(list)
+            }
+        }
+        return ids
+    }
+
     func binderSheets(for binderID: UUID) -> [NoteItem] {
         guard let binder = notes.first(where: { $0.id == binderID }),
               let ids = binder.binderSheetIDs else { return [] }
@@ -861,8 +876,59 @@ final class NoteStore: ObservableObject {
         }
     }
 
+    /// 課題 PDF の問題数に合わせて、各問題に紐づくルーズリーフページを自動作成し、順番どおりに返す
+    @discardableResult
+    func ensureAssignmentSheets(
+        for parentNoteID: UUID,
+        paperStyle: PaperStyle = .grid,
+        paperSize: LooseLeafPaperSize = .a4,
+        isLandscape: Bool = false,
+        workspaceMode: WorkspaceMode = .split
+    ) -> [NoteItem] {
+        guard let parent = notes.first(where: { $0.id == parentNoteID }) else { return [] }
+        let items = parent.pdfAssignmentItems ?? []
+        var didCreate = false
+        var ordered: [NoteItem] = []
+
+        for item in items {
+            if let existing = notes.first(where: { $0.returnNoteID == parentNoteID && $0.assignmentItemID == item.id }) {
+                ordered.append(existing)
+            } else {
+                let sheet = NoteItem(
+                    title: "\(item.label)（\(parent.title)）",
+                    paperStyle: paperStyle,
+                    returnNoteID: parentNoteID,
+                    assignmentItemID: item.id,
+                    folderID: parent.folderID,
+                    paperSize: paperSize,
+                    isLandscapePaper: isLandscape,
+                    workspaceModeRaw: workspaceMode.rawValue
+                )
+                notes.append(sheet)
+                splitDrawings[sheet.id] = PKDrawing()
+                overlayDrawings[sheet.id] = PKDrawing()
+                ordered.append(sheet)
+                didCreate = true
+            }
+        }
+
+        // 問題項目に紐付かない汎用ルーズリーフがあれば後ろに添える
+        let extras = notes
+            .filter { $0.returnNoteID == parentNoteID && $0.assignmentItemID == nil }
+            .sorted { $0.createdAt < $1.createdAt }
+        ordered.append(contentsOf: extras)
+
+        if didCreate {
+            dirtyIndex = true
+            saveIndexNow()
+            thumbnailVersion &+= 1
+        }
+        return ordered
+    }
+
     func noteCount(in folderID: UUID) -> Int {
-        notes.filter { !$0.isScratchpad && $0.folderID == folderID }.count
+        let bundled = sheetIDsInBinders
+        return notes.filter { $0.returnNoteID == nil && !bundled.contains($0.id) && $0.folderID == folderID }.count
     }
 
     func folderName(for id: UUID?) -> String? {
@@ -1390,7 +1456,7 @@ final class NoteStore: ObservableObject {
         let targetBinder: NoteItem? = {
             if let b = binder, b.isBinder { return b }
             if note.isBinder { return note }
-            return nil
+            return binderContaining(note.id)
         }()
         let rawName = targetBinder?.title ?? note.title
         let baseWidth = max((note.hasPDF ? (note.pdfCanonicalWidth ?? canvasWidth) : canvasWidth), 240)
@@ -1425,8 +1491,17 @@ final class NoteStore: ObservableObject {
     }
 
     private func renderBinderPDF(sheets: [NoteItem], fallbackWidth: CGFloat) -> Data {
-        let firstSize = sheets.first?.paperSheetPointSize() ?? CGSize(width: fallbackWidth, height: fallbackWidth * 1.414)
-        let renderer = UIGraphicsPDFRenderer(bounds: CGRect(origin: .zero, size: firstSize))
+        let firstSize: CGSize = {
+            guard let first = sheets.first else {
+                return CGSize(width: fallbackWidth, height: fallbackWidth * 1.414)
+            }
+            return plainNotePDFPageSize(note: first, baseWidth: fallbackWidth)
+        }()
+        let safeFirstSize = CGSize(
+            width: max(firstSize.width.isFinite ? firstSize.width : 595, 240),
+            height: max(firstSize.height.isFinite ? firstSize.height : 842, 240)
+        )
+        let renderer = UIGraphicsPDFRenderer(bounds: CGRect(origin: .zero, size: safeFirstSize))
         return renderer.pdfData { ctx in
             for sheet in sheets {
                 if sheet.hasPDF, let doc = pdfDocuments[sheet.id] ?? PDFDocument(url: pdfURL(sheet.id)), doc.pageCount > 0 {
@@ -1510,7 +1585,7 @@ final class NoteStore: ObservableObject {
             return sheet
         }
         let drawing = splitDrawing(for: note.id)
-        let screenshot = screenshots[note.id]
+        let screenshot = screenshots[note.id] ?? UIImage(contentsOfFile: screenshotURL(note.id).path)
         var contentBottom: CGFloat = 0
         if let img = screenshot, img.size.width > 0, img.size.height > 0 {
             let padding: CGFloat = 16
@@ -1527,7 +1602,7 @@ final class NoteStore: ObservableObject {
 
     private func renderPlainNotePage(note: NoteItem, baseWidth: CGFloat, into ctx: UIGraphicsPDFRendererContext) {
         let drawing = splitDrawing(for: note.id)
-        let screenshot = screenshots[note.id]
+        let screenshot = screenshots[note.id] ?? UIImage(contentsOfFile: screenshotURL(note.id).path)
         let pageSize = plainNotePDFPageSize(note: note, baseWidth: baseWidth)
         let w = pageSize.width
         let totalHeight = pageSize.height
@@ -2944,6 +3019,295 @@ extension NoteStore {
         load()
         thumbnailVersion &+= 1
         return summary
+    }
+
+    // MARK: 独自形式パッケージ（.svpkg）書き出し・読み込み（バインダー / ノート / ルーズリーフ / フォルダ）
+
+    private func sanitizeExportFileName(_ raw: String, fallback: String) -> String {
+        let cleaned = raw
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: ":", with: "_")
+            .replacingOccurrences(of: "\\", with: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? fallback : cleaned
+    }
+
+    private func packageAssetEntries(for noteIDs: Set<UUID>) -> [(name: String, data: Data)] {
+        let fm = FileManager.default
+        let urls = (try? fm.contentsOfDirectory(
+            at: baseDirectory,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        )) ?? []
+        let prefixes = noteIDs.map { $0.uuidString }
+        var entries: [(name: String, data: Data)] = []
+        for url in urls.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            let name = url.lastPathComponent
+            let matches = prefixes.contains { prefix in
+                name == "\(prefix).pdf"
+                    || name == "\(prefix)-split.drawing"
+                    || name == "\(prefix)-overlay.drawing"
+                    || name == "\(prefix)-screen.png"
+                    || name.hasPrefix("\(prefix)-pdf-p")
+            }
+            guard matches, let data = try? Data(contentsOf: url) else { continue }
+            entries.append((name: name, data: data))
+        }
+        return entries
+    }
+
+    private func writePackage(
+        kind: StudyPackageKind,
+        title: String,
+        targetNotes: [NoteItem],
+        targetFolders: [NoteFolder]
+    ) -> URL? {
+        flush()
+        let noteIDs = Set(targetNotes.map(\.id))
+        var entries = packageAssetEntries(for: noteIDs)
+        let manifest = StudyPackageManifest(
+            format: StudyPackageManifest.formatIdentifier,
+            version: 1,
+            kind: kind,
+            title: title,
+            exportedAt: Date(),
+            notes: targetNotes,
+            folders: targetFolders
+        )
+        let enc = JSONEncoder()
+        enc.dateEncodingStrategy = .iso8601
+        guard let manifestData = try? enc.encode(manifest) else { return nil }
+        entries.insert((name: "package.json", data: manifestData), at: 0)
+
+        let zipData = StudyZipArchive.createZip(entries: entries)
+        let fileName = sanitizeExportFileName(title, fallback: kind.rawValue)
+        let outURL = FileManager.default.temporaryDirectory.appendingPathComponent("\(fileName).svpkg")
+        try? FileManager.default.removeItem(at: outURL)
+        do {
+            try zipData.write(to: outURL, options: .atomic)
+            return outURL
+        } catch {
+            return nil
+        }
+    }
+
+    func exportPackage(binderID: UUID) -> URL? {
+        guard let binder = notes.first(where: { $0.id == binderID && $0.isBinder }) else { return nil }
+        let sheets = binderSheets(for: binderID)
+        var included = [binder]
+        included.append(contentsOf: sheets)
+        let sheetIDs = Set(sheets.map(\.id))
+        let children = notes.filter { $0.returnNoteID.map { sheetIDs.contains($0) } == true }
+        included.append(contentsOf: children)
+        return writePackage(kind: .binder, title: binder.title, targetNotes: uniqueNotes(included), targetFolders: [])
+    }
+
+    func exportPackage(noteID: UUID) -> URL? {
+        guard let note = notes.first(where: { $0.id == noteID }) else { return nil }
+        if note.isBinder {
+            return exportPackage(binderID: note.id)
+        }
+        let kind: StudyPackageKind = note.isStandaloneLooseLeaf == true ? .looseLeaf : .note
+        var included = [note]
+        let children = notes.filter { $0.returnNoteID == note.id }
+        included.append(contentsOf: children)
+        return writePackage(kind: kind, title: note.title, targetNotes: uniqueNotes(included), targetFolders: [])
+    }
+
+    func exportPackage(folderID: UUID) -> URL? {
+        guard let folder = folders.first(where: { $0.id == folderID }) else { return nil }
+        var included = notes.filter { $0.folderID == folderID }
+        // フォルダ内バインダーのシート・子ルーズリーフも欠かさず同梱
+        let binderSheetIDs = Set(included.compactMap(\.binderSheetIDs).flatMap { $0 })
+        for sid in binderSheetIDs {
+            if let s = notes.first(where: { $0.id == sid }) {
+                included.append(s)
+            }
+        }
+        let baseIDs = Set(included.map(\.id))
+        let children = notes.filter { $0.returnNoteID.map { baseIDs.contains($0) } == true }
+        included.append(contentsOf: children)
+        return writePackage(kind: .folder, title: folder.name, targetNotes: uniqueNotes(included), targetFolders: [folder])
+    }
+
+    private func uniqueNotes(_ items: [NoteItem]) -> [NoteItem] {
+        var seen = Set<UUID>()
+        return items.filter { seen.insert($0.id).inserted }
+    }
+
+    func importPackage(from url: URL, defaultFolderID: UUID? = nil) throws -> StudyPackageImportSummary {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer {
+            if accessed { url.stopAccessingSecurityScopedResource() }
+        }
+        let zipData = try Data(contentsOf: url)
+        let rawEntries = try StudyZipArchive.extractZip(data: zipData)
+        let normalized: [(name: String, data: Data)] = rawEntries.compactMap { entry in
+            let base = (entry.name as NSString).lastPathComponent
+            guard !base.isEmpty else { return nil }
+            return (name: base, data: entry.data)
+        }
+        guard let manifestEntry = normalized.first(where: { $0.name == "package.json" }) else {
+            throw StudyPackageError.missingManifest
+        }
+        let dec = JSONDecoder()
+        dec.dateDecodingStrategy = .iso8601
+        guard let manifest = try? dec.decode(StudyPackageManifest.self, from: manifestEntry.data),
+              manifest.format == StudyPackageManifest.formatIdentifier else {
+            throw StudyPackageError.invalidManifest
+        }
+
+        // 既存データと衝突しないよう ID を全件新規発行して参照を張り替える
+        var folderMap: [UUID: UUID] = [:]
+        var importedFolders: [NoteFolder] = []
+        for f in manifest.folders {
+            let newID = UUID()
+            folderMap[f.id] = newID
+            var copy = f
+            copy.id = newID
+            copy.updatedAt = Date()
+            importedFolders.append(copy)
+        }
+
+        var noteMap: [UUID: UUID] = [:]
+        var assignmentMap: [UUID: UUID] = [:]
+        for n in manifest.notes {
+            noteMap[n.id] = UUID()
+            if let items = n.pdfAssignmentItems {
+                for item in items {
+                    assignmentMap[item.id] = UUID()
+                }
+            }
+        }
+
+        var importedNotes: [NoteItem] = []
+        for n in manifest.notes {
+            guard let newID = noteMap[n.id] else { continue }
+            var copy = n
+            copy.id = newID
+            if let fid = n.folderID, let mappedFolder = folderMap[fid] {
+                copy.folderID = mappedFolder
+            } else if manifest.kind == .folder, let firstFolder = importedFolders.first {
+                copy.folderID = firstFolder.id
+            } else {
+                copy.folderID = defaultFolderID
+            }
+            if let rid = n.returnNoteID {
+                copy.returnNoteID = noteMap[rid]
+            }
+            if let aid = n.assignmentItemID {
+                copy.assignmentItemID = assignmentMap[aid]
+            }
+            if let sids = n.binderSheetIDs {
+                copy.binderSheetIDs = sids.compactMap { noteMap[$0] }
+            }
+            if let items = n.pdfAssignmentItems {
+                copy.pdfAssignmentItems = items.map { item in
+                    var c = item
+                    if let mapped = assignmentMap[item.id] {
+                        c.id = mapped
+                    }
+                    return c
+                }
+            }
+            copy.updatedAt = Date()
+            importedNotes.append(copy)
+        }
+
+        // 添付ファイル（描画・PDF・スクショ）を新 UUID 名で書き込む
+        let sortedOldIDs = noteMap.keys.sorted { $0.uuidString.count > $1.uuidString.count }
+        for entry in normalized where entry.name != "package.json" {
+            guard let oldID = sortedOldIDs.first(where: { entry.name.hasPrefix($0.uuidString) }),
+                  let newID = noteMap[oldID] else { continue }
+            let suffix = String(entry.name.dropFirst(oldID.uuidString.count))
+            let validSuffix = suffix == ".pdf"
+                || suffix == "-split.drawing"
+                || suffix == "-overlay.drawing"
+                || suffix == "-screen.png"
+                || suffix.hasPrefix("-pdf-p")
+            guard validSuffix else { continue }
+            let dest = baseDirectory.appendingPathComponent("\(newID.uuidString)\(suffix)")
+            try entry.data.write(to: dest, options: .atomic)
+        }
+
+        // 新規 PDF の Document キャッシュを読み込み
+        for n in importedNotes where n.hasPDF {
+            let url = pdfURL(n.id)
+            if let doc = PDFDocument(url: url) {
+                pdfDocuments[n.id] = doc
+            }
+        }
+
+        folders.append(contentsOf: importedFolders)
+        notes.append(contentsOf: importedNotes)
+        dirtyFolders = dirtyFolders || !importedFolders.isEmpty
+        dirtyIndex = true
+        if !importedFolders.isEmpty { saveFoldersNow() }
+        saveIndexNow()
+        thumbnailVersion &+= 1
+
+        let openedID: UUID? = {
+            if let binder = importedNotes.first(where: \.isBinder) { return binder.id }
+            return importedNotes.first(where: { $0.returnNoteID == nil })?.id ?? importedNotes.first?.id
+        }()
+
+        return StudyPackageImportSummary(
+            kind: manifest.kind,
+            title: manifest.title,
+            noteCount: importedNotes.count,
+            folderCount: importedFolders.count,
+            openedNoteID: openedID
+        )
+    }
+}
+
+enum StudyPackageKind: String, Codable {
+    case binder
+    case note
+    case looseLeaf
+    case folder
+
+    var displayName: String {
+        switch self {
+        case .binder: return "バインダー"
+        case .note: return "ノート"
+        case .looseLeaf: return "ルーズリーフ"
+        case .folder: return "フォルダ"
+        }
+    }
+}
+
+struct StudyPackageManifest: Codable {
+    static let formatIdentifier = "studyviewer-package"
+
+    var format: String
+    var version: Int
+    var kind: StudyPackageKind
+    var title: String
+    var exportedAt: Date
+    var notes: [NoteItem]
+    var folders: [NoteFolder]
+}
+
+struct StudyPackageImportSummary {
+    var kind: StudyPackageKind
+    var title: String
+    var noteCount: Int
+    var folderCount: Int
+    var openedNoteID: UUID?
+}
+
+enum StudyPackageError: LocalizedError {
+    case missingManifest
+    case invalidManifest
+
+    var errorDescription: String? {
+        switch self {
+        case .missingManifest:
+            return "独自形式ファイル（package.json）が見つかりません。"
+        case .invalidManifest:
+            return "このファイルは対応していない形式か、破損しています。"
+        }
     }
 }
 

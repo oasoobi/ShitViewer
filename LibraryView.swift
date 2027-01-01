@@ -721,6 +721,12 @@ struct LibraryView: View {
     // モーダル / アラート状態
     @State private var showPDFImporter = false
     @State private var pdfImportError: String? = nil
+    @State private var showPackageImporter = false
+    @State private var shareItems: [Any] = []
+    @State private var showShareSheet = false
+    @State private var packageAlertTitle: String = ""
+    @State private var packageAlertMessage: String? = nil
+    @State private var savedWhiteboardNoteID: UUID? = nil
 
     @State private var showNewLooseLeafSheet = false
     @State private var newLooseLeafTitle: String = ""
@@ -915,17 +921,28 @@ struct LibraryView: View {
             applyMerge(id)
             return true
         }
-        guard let provider = providers.first(where: { $0.canLoadObject(ofClass: NSString.self) }) else {
-            return false
-        }
-        provider.loadObject(ofClass: NSString.self) { object, _ in
-            guard let raw = object as? String,
-                  let id = UUID(uuidString: raw.trimmingCharacters(in: .whitespacesAndNewlines)) else { return }
-            DispatchQueue.main.async {
-                applyMerge(id)
+        if let provider = providers.first(where: { $0.canLoadObject(ofClass: NSString.self) }) {
+            provider.loadObject(ofClass: NSString.self) { object, _ in
+                guard let raw = object as? String,
+                      let id = UUID(uuidString: raw.trimmingCharacters(in: .whitespacesAndNewlines)) else { return }
+                DispatchQueue.main.async {
+                    applyMerge(id)
+                }
             }
+            return true
         }
-        return true
+        if let provider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) }) {
+            provider.loadItem(forTypeIdentifier: UTType.plainText.identifier, options: nil) { item, _ in
+                let str: String? = (item as? String) ?? (item as? Data).flatMap { String(data: $0, encoding: .utf8) }
+                guard let s = str?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      let id = UUID(uuidString: s) else { return }
+                DispatchQueue.main.async {
+                    applyMerge(id)
+                }
+            }
+            return true
+        }
+        return false
     }
 
     private func makeNoteMergeDropDelegate(target: NoteItem) -> LibraryNoteDropDelegate {
@@ -1000,11 +1017,17 @@ struct LibraryView: View {
     }
 
     private var looseLeafCountAll: Int {
-        store.notes.filter(\.isScratchpad).count
+        let bundled = store.sheetIDsInBinders
+        return store.notes.filter {
+            $0.returnNoteID == nil && !bundled.contains($0.id) && ($0.isStandaloneLooseLeaf == true || $0.isBinder)
+        }.count
     }
 
     private var favoriteCount: Int {
-        store.notes.filter { !$0.isScratchpad && $0.isPinned }.count
+        let bundled = store.sheetIDsInBinders
+        return store.notes.filter {
+            $0.returnNoteID == nil && !bundled.contains($0.id) && $0.isPinned
+        }.count
     }
 
     private var pageTitle: String {
@@ -1029,11 +1052,15 @@ struct LibraryView: View {
 
     private var visibleNotes: [NoteItem] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let bundled = store.sheetIDsInBinders
 
         var list = store.notes.filter { note in
+            // バインダー内にまとめたシートは、バインダーを開いてからのみ表示する
+            if bundled.contains(note.id) { return false }
+
             switch activeTab {
             case .documents:
-                if note.isScratchpad && q.isEmpty { return false }
+                if note.returnNoteID != nil { return false }
                 if let fid = currentFolderID, q.isEmpty {
                     guard note.folderID == fid else { return false }
                 } else if currentFolderID == nil && q.isEmpty {
@@ -1042,11 +1069,13 @@ struct LibraryView: View {
                     }
                 }
             case .favorites:
-                if note.isScratchpad || !note.isPinned { return false }
+                if note.returnNoteID != nil || !note.isPinned { return false }
             case .pdfs:
                 if !note.hasPDF { return false }
             case .looseLeaf:
-                if !note.isScratchpad { return false }
+                // ノート内作成ルーズリーフは除外し、単体ルーズリーフとバインダーを表示する
+                if note.returnNoteID != nil { return false }
+                if !(note.isStandaloneLooseLeaf == true || note.isBinder) { return false }
             case .assignments, .whiteboard:
                 return false
             }
@@ -1262,6 +1291,12 @@ struct LibraryView: View {
                                             } label: {
                                                 Label("新しいルーズリーフ…", systemImage: "note.text.badge.plus")
                                             }
+                                            Divider()
+                                            Button {
+                                                showPackageImporter = true
+                                            } label: {
+                                                Label("独自ファイルを読み込む (.svpkg)…", systemImage: "square.and.arrow.down")
+                                            }
                                         } else if activeTab == .pdfs {
                                             Button {
                                                 showPDFImporter = true
@@ -1304,6 +1339,11 @@ struct LibraryView: View {
                                             } label: {
                                                 Label("PDF を読み込む…", systemImage: "doc.badge.plus")
                                             }
+                                            Button {
+                                                showPackageImporter = true
+                                            } label: {
+                                                Label("独自ファイルを読み込む (.svpkg)…", systemImage: "square.and.arrow.down")
+                                            }
                                             if activeTab == .documents && currentFolderID == nil {
                                                 Button {
                                                     newFolderName = ""
@@ -1323,7 +1363,20 @@ struct LibraryView: View {
                         }
 
                         ToolbarItemGroup(placement: .secondaryAction) {
-                            if activeTab != .whiteboard {
+                            if activeTab == .whiteboard {
+                                Button {
+                                    saveWhiteboardAsLooseLeaf()
+                                } label: {
+                                    Label("ルーズリーフとして保存", systemImage: "square.and.arrow.down")
+                                }
+                                .disabled(!whiteboardController.hasContent)
+                                Divider()
+                            } else {
+                                Button {
+                                    showPackageImporter = true
+                                } label: {
+                                    Label("独自ファイルを読み込む (.svpkg)", systemImage: "square.and.arrow.down")
+                                }
                                 Button {
                                     onOpenWebOnly()
                                 } label: {
@@ -1435,6 +1488,54 @@ struct LibraryView: View {
             case .failure(let error):
                 pdfImportError = error.localizedDescription
             }
+        }
+        .fileImporter(
+            isPresented: $showPackageImporter,
+            allowedContentTypes: [.data, .zip],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                guard let url = urls.first else { return }
+                do {
+                    let summary = try store.importPackage(from: url, defaultFolderID: currentFolderID)
+                    packageAlertTitle = "読み込み完了"
+                    packageAlertMessage = "\(summary.kind.displayName)「\(summary.title)」を読み込みました（\(summary.noteCount) 件）。"
+                } catch {
+                    packageAlertTitle = "読み込みエラー"
+                    packageAlertMessage = error.localizedDescription
+                }
+            case .failure(let error):
+                packageAlertTitle = "読み込みエラー"
+                packageAlertMessage = error.localizedDescription
+            }
+        }
+        .sheet(isPresented: $showShareSheet) {
+            if !shareItems.isEmpty {
+                ShareActivityView(items: shareItems)
+            }
+        }
+        .alert(packageAlertTitle, isPresented: Binding(
+            get: { packageAlertMessage != nil },
+            set: { if !$0 { packageAlertMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) { packageAlertMessage = nil }
+        } message: {
+            Text(packageAlertMessage ?? "")
+        }
+        .alert("ルーズリーフとして保存しました", isPresented: Binding(
+            get: { savedWhiteboardNoteID != nil },
+            set: { if !$0 { savedWhiteboardNoteID = nil } }
+        )) {
+            Button("そのまま続ける", role: .cancel) { savedWhiteboardNoteID = nil }
+            Button("開く") {
+                if let id = savedWhiteboardNoteID {
+                    savedWhiteboardNoteID = nil
+                    onOpenNote(id)
+                }
+            }
+        } message: {
+            Text("「書類」と「ルーズリーフ」からいつでも編集・書き出しできます。")
         }
         .alert("PDF 読み込みエラー", isPresented: Binding(
             get: { pdfImportError != nil },
@@ -1569,6 +1670,35 @@ struct LibraryView: View {
         } message: {
             Text(deleteNoteTarget.map { "「\($0.title)」の書き込みと PDF を端末から削除します。" } ?? "")
         }
+    }
+
+    private func saveWhiteboardAsLooseLeaf() {
+        let drawing = PKDrawing(strokes: whiteboardController.drawing.strokes)
+        guard !drawing.strokes.isEmpty else { return }
+        let fmt = DateFormatter()
+        fmt.dateFormat = "M/d HH:mm"
+        let title = "ホワイトボード \(fmt.string(from: Date()))"
+        let id = store.addLooseLeaf(
+            title: title,
+            paperStyle: whiteboardPaperStyle,
+            paperSize: .unlimited,
+            isLandscape: false,
+            folderID: currentFolderID
+        )
+        store.setSplitDrawing(drawing, for: id)
+        store.flush()
+        store.invalidateThumbnail(for: id)
+        savedWhiteboardNoteID = id
+    }
+
+    private func shareExportedURL(_ url: URL?, failureMessage: String) {
+        guard let url = url else {
+            packageAlertTitle = "書き出しエラー"
+            packageAlertMessage = failureMessage
+            return
+        }
+        shareItems = [url]
+        showShareSheet = true
     }
 
     private var pdfCountAll: Int {
@@ -2366,6 +2496,14 @@ struct LibraryView: View {
         } label: {
             Label("色を変更", systemImage: "paintpalette")
         }
+        Button {
+            shareExportedURL(
+                store.exportPackage(folderID: folder.id),
+                failureMessage: "フォルダの独自形式書き出しに失敗しました。"
+            )
+        } label: {
+            Label("独自形式で書き出し (.svpkg)", systemImage: "square.and.arrow.up")
+        }
         Divider()
         Button(role: .destructive) {
             deleteFolderTarget = folder
@@ -2490,6 +2628,27 @@ struct LibraryView: View {
             renameNoteTarget = note
         } label: {
             Label("名前を変更", systemImage: "pencil")
+        }
+        Menu {
+            Button {
+                let width: CGFloat = note.paperSheetPointSize()?.width ?? 595
+                shareExportedURL(
+                    store.exportPDF(for: note, binder: note.isBinder ? note : nil, canvasWidth: width),
+                    failureMessage: "PDF の書き出しに失敗しました。"
+                )
+            } label: {
+                Label("PDF 書き出し", systemImage: "doc.richtext")
+            }
+            Button {
+                shareExportedURL(
+                    store.exportPackage(noteID: note.id),
+                    failureMessage: "独自形式の書き出しに失敗しました。"
+                )
+            } label: {
+                Label("独自形式で書き出し (.svpkg)", systemImage: "archivebox")
+            }
+        } label: {
+            Label("書き出し", systemImage: "square.and.arrow.up")
         }
         Divider()
         Button(role: .destructive) {
