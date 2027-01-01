@@ -124,13 +124,126 @@ private struct NotebookCoverView: View {
     }
 
     var body: some View {
-        if note.hasPDF {
+        if note.isBinder {
+            binderCoverView
+        } else if note.hasPDF {
             pdfBookletView
         } else if note.isScratchpad {
             looseLeafSheetView
         } else {
             boundNotebookView
         }
+    }
+
+    private var binderCoverView: some View {
+        let accent = Color(hex: note.coverColorHex ?? "#14B8A6")
+        let sheetCount = note.binderSheetIDs?.count ?? 0
+        let bodyTop = isDark ? Color(red: 0.16, green: 0.19, blue: 0.22) : Color(red: 0.965, green: 0.985, blue: 0.985)
+        let bodyBottom = isDark ? Color(red: 0.12, green: 0.145, blue: 0.17) : Color(red: 0.915, green: 0.955, blue: 0.955)
+        let paperEdge = isDark ? Color(white: 0.42) : Color(white: 0.97)
+
+        return GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
+            let mini = w < 72
+            let r: CGFloat = mini ? max(4, w * 0.14) : 9
+            let spineW: CGFloat = mini ? max(6, w * 0.19) : max(14, w * 0.14)
+
+            ZStack(alignment: .leading) {
+                // 背後に重なるシート束
+                RoundedRectangle(cornerRadius: r, style: .continuous)
+                    .fill(paperEdge)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: r, style: .continuous)
+                            .strokeBorder(Color.black.opacity(isDark ? 0.4 : 0.10), lineWidth: 0.6)
+                    )
+                    .frame(width: max(w - (mini ? 2 : 5), 1), height: max(h - (mini ? 3 : 6), 1))
+                    .offset(x: mini ? 2 : 5, y: mini ? 1.5 : 3)
+
+                RoundedRectangle(cornerRadius: r, style: .continuous)
+                    .fill(paperEdge.opacity(0.95))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: r, style: .continuous)
+                            .strokeBorder(Color.black.opacity(isDark ? 0.35 : 0.10), lineWidth: 0.6)
+                    )
+                    .frame(width: max(w - (mini ? 3 : 8), 1), height: max(h - (mini ? 1.5 : 3), 1))
+                    .offset(x: mini ? 1 : 2.5, y: mini ? 0.8 : 1.5)
+
+                // バインダー本体表紙
+                ZStack(alignment: .leading) {
+                    LinearGradient(
+                        colors: [bodyTop, bodyBottom],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+
+                    // 左背バンド
+                    Rectangle()
+                        .fill(
+                            LinearGradient(
+                                colors: [accent, accent.opacity(0.82)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        .frame(width: spineW)
+
+                    // メタルリング表現
+                    VStack(spacing: mini ? max(3, h * 0.10) : max(7, h * 0.08)) {
+                        ForEach(0..<(mini ? 4 : 6), id: \.self) { _ in
+                            Capsule()
+                                .fill(
+                                    LinearGradient(
+                                        colors: [Color(white: 0.92), Color(white: 0.62)],
+                                        startPoint: .top,
+                                        endPoint: .bottom
+                                    )
+                                )
+                                .frame(width: mini ? max(5, w * 0.16) : max(12, w * 0.12), height: mini ? 2.5 : 4.5)
+                                .shadow(color: .black.opacity(0.25), radius: 1, x: 0, y: 0.5)
+                        }
+                    }
+                    .padding(.leading, mini ? 1 : max(2, spineW * 0.25))
+
+                    if !mini {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Spacer()
+                                if note.isPinned {
+                                    Image(systemName: "star.fill")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundColor(.yellow)
+                                }
+                            }
+                            Spacer()
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("バインダー")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2.5)
+                                    .background(accent.opacity(0.92), in: Capsule())
+                                Text("\(sheetCount) 枚")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(isDark ? .white.opacity(0.86) : .primary.opacity(0.76))
+                                    .padding(.leading, 2)
+                            }
+                        }
+                        .padding(.leading, spineW + 10)
+                        .padding(.trailing, 8)
+                        .padding(.vertical, 9)
+                    }
+                }
+                .frame(width: max(w - (mini ? 2 : 5), 1), height: h)
+                .clipShape(RoundedRectangle(cornerRadius: r, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: r, style: .continuous)
+                        .strokeBorder(isDark ? Color.white.opacity(0.16) : Color.black.opacity(0.10), lineWidth: mini ? 0.5 : 0.75)
+                )
+                .shadow(color: Color.black.opacity(isDark ? 0.36 : 0.12), radius: mini ? 2 : 7, x: 0, y: mini ? 1 : 4)
+            }
+        }
+        .aspectRatio(0.76, contentMode: .fit)
     }
 
     private var boundNotebookView: some View {
@@ -626,6 +739,65 @@ struct LibraryView: View {
     @State private var renameNoteText: String = ""
     @State private var deleteNoteTarget: NoteItem? = nil
 
+    // 一括選択・バインダー作成状態
+    @State private var isSelecting: Bool = false
+    @State private var selectedNoteIDs: Set<UUID> = []
+    @State private var selectedFolderIDs: Set<UUID> = []
+    @State private var showBulkDeleteConfirm: Bool = false
+    @State private var showNewBinderAlert: Bool = false
+    @State private var newBinderTitle: String = ""
+    @State private var pendingBinderSheetIDs: [UUID] = []
+
+    private var selectedTotalCount: Int {
+        selectedNoteIDs.count + selectedFolderIDs.count
+    }
+
+    private var selectedBindableSheetIDs: [UUID] {
+        visibleNotes
+            .filter { selectedNoteIDs.contains($0.id) && !$0.isBinder && !$0.hasPDF }
+            .map(\.id)
+    }
+
+    private var canSelectItems: Bool {
+        activeTab != .assignments && activeTab != .whiteboard && !(visibleFolders.isEmpty && visibleNotes.isEmpty)
+    }
+
+    private func exitSelectionMode() {
+        withAnimation(.snappy) {
+            isSelecting = false
+            selectedNoteIDs.removeAll()
+            selectedFolderIDs.removeAll()
+        }
+    }
+
+    private func toggleNoteSelection(_ id: UUID) {
+        if selectedNoteIDs.contains(id) {
+            selectedNoteIDs.remove(id)
+        } else {
+            selectedNoteIDs.insert(id)
+        }
+    }
+
+    private func toggleFolderSelection(_ id: UUID) {
+        if selectedFolderIDs.contains(id) {
+            selectedFolderIDs.remove(id)
+        } else {
+            selectedFolderIDs.insert(id)
+        }
+    }
+
+    private func toggleSelectAllVisible() {
+        let allNotes = Set(visibleNotes.map(\.id))
+        let allFolders = Set(visibleFolders.map(\.id))
+        if selectedNoteIDs == allNotes && selectedFolderIDs == allFolders {
+            selectedNoteIDs.removeAll()
+            selectedFolderIDs.removeAll()
+        } else {
+            selectedNoteIDs = allNotes
+            selectedFolderIDs = allFolders
+        }
+    }
+
     private var activeTab: LibrarySidebarTab {
         switch sidebarSelection {
         case .tab(let tab): return tab
@@ -965,7 +1137,25 @@ struct LibraryView: View {
                             }
                         } else if activeTab != .assignments {
                             ToolbarItemGroup(placement: .primaryAction) {
-                                Menu {
+                                if canSelectItems || isSelecting {
+                                    Button {
+                                        if isSelecting {
+                                            exitSelectionMode()
+                                        } else {
+                                            withAnimation(.snappy) {
+                                                isSelecting = true
+                                                selectedNoteIDs.removeAll()
+                                                selectedFolderIDs.removeAll()
+                                            }
+                                        }
+                                    } label: {
+                                        Text(isSelecting ? "完了" : "選択")
+                                            .fontWeight(isSelecting ? .semibold : .regular)
+                                    }
+                                }
+
+                                if !isSelecting {
+                                    Menu {
                                     ForEach(LibrarySortOrder.allCases) { order in
                                         Button {
                                             sortOrder = order
@@ -1059,6 +1249,7 @@ struct LibraryView: View {
                                     } label: {
                                         Label("新規", systemImage: "plus")
                                     }
+                                }
                                 }
                             }
                         }
@@ -1238,6 +1429,58 @@ struct LibraryView: View {
                     store.rename(target.id, to: renameNoteText)
                 }
                 renameNoteTarget = nil
+            }
+        }
+        .alert("新しいバインダー", isPresented: $showNewBinderAlert) {
+            TextField("バインダー名（例: 数II 計算まとめ）", text: $newBinderTitle)
+            Button("キャンセル", role: .cancel) {
+                newBinderTitle = ""
+                pendingBinderSheetIDs.removeAll()
+            }
+            Button("作成") {
+                let ids = pendingBinderSheetIDs
+                let binderID = store.createBinder(
+                    title: newBinderTitle,
+                    sheetIDs: ids,
+                    folderID: currentFolderID
+                )
+                newBinderTitle = ""
+                pendingBinderSheetIDs.removeAll()
+                exitSelectionMode()
+                if !ids.isEmpty {
+                    onOpenNote(binderID)
+                }
+            }
+        } message: {
+            Text("\(pendingBinderSheetIDs.count) 枚のルーズリーフを 1 つのバインダーにまとめます（元の書き込みはそのまま保持されます）。")
+        }
+        .confirmationDialog(
+            "選択した項目を削除しますか？",
+            isPresented: $showBulkDeleteConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("まとめて削除（\(selectedTotalCount) 件）", role: .destructive) {
+                if !selectedNoteIDs.isEmpty {
+                    store.deleteNotes(selectedNoteIDs)
+                }
+                if !selectedFolderIDs.isEmpty {
+                    store.deleteFolders(selectedFolderIDs)
+                }
+                exitSelectionMode()
+            }
+            Button("キャンセル", role: .cancel) {}
+        } message: {
+            Text("書類 \(selectedNoteIDs.count) 件とフォルダ \(selectedFolderIDs.count) 件を削除します。フォルダ内の未選択ノートは書類ルートに残ります。")
+        }
+        .onChange(of: sidebarSelection) { _ in
+            if isSelecting {
+                exitSelectionMode()
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            if isSelecting && activeTab != .whiteboard && activeTab != .assignments {
+                bulkSelectionBar
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
         .confirmationDialog(
@@ -1555,6 +1798,113 @@ struct LibraryView: View {
         )
     }
 
+    private var bulkSelectionBar: some View {
+        let moveableNotes = selectedNoteIDs.filter { id in
+            store.notes.first(where: { $0.id == id })?.returnNoteID == nil
+        }
+        let bindableIDs = selectedBindableSheetIDs
+        let allSelected = (selectedNoteIDs.count == visibleNotes.count && selectedFolderIDs.count == visibleFolders.count && !(visibleNotes.isEmpty && visibleFolders.isEmpty))
+
+        return HStack(spacing: 10) {
+            Button {
+                toggleSelectAllVisible()
+            } label: {
+                Text(allSelected ? "解除" : "全選択")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(.accentColor)
+                    .padding(.horizontal, 10)
+                    .frame(height: 36)
+            }
+
+            Text("\(selectedTotalCount) 件選択")
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(.primary)
+                .lineLimit(1)
+
+            Spacer(minLength: 4)
+
+            if bindableIDs.count >= 2 {
+                Button {
+                    newBinderTitle = ""
+                    pendingBinderSheetIDs = bindableIDs
+                    showNewBinderAlert = true
+                } label: {
+                    Label("バインダー化", systemImage: "books.vertical.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 12)
+                        .frame(height: 36)
+                        .background(Color.teal, in: Capsule())
+                }
+            }
+
+            if !moveableNotes.isEmpty {
+                Menu {
+                    Button {
+                        store.moveNotes(moveableNotes, to: nil)
+                        exitSelectionMode()
+                    } label: {
+                        Label("書類（ルート）", systemImage: "doc.on.doc")
+                    }
+                    if !store.folders.isEmpty {
+                        Divider()
+                        ForEach(store.folders) { folder in
+                            Button {
+                                store.moveNotes(moveableNotes, to: folder.id)
+                                exitSelectionMode()
+                            } label: {
+                                Label(folder.name, systemImage: "folder")
+                            }
+                        }
+                    }
+                } label: {
+                    Label("移動", systemImage: "folder")
+                        .font(.subheadline.weight(.medium))
+                        .padding(.horizontal, 10)
+                        .frame(height: 36)
+                }
+            }
+
+            if !selectedNoteIDs.isEmpty {
+                Menu {
+                    Button {
+                        store.setPinned(true, for: selectedNoteIDs)
+                        exitSelectionMode()
+                    } label: {
+                        Label("よく使う項目に追加", systemImage: "star.fill")
+                    }
+                    Button {
+                        store.setPinned(false, for: selectedNoteIDs)
+                        exitSelectionMode()
+                    } label: {
+                        Label("よく使う項目から外す", systemImage: "star.slash")
+                    }
+                } label: {
+                    Image(systemName: "star")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(width: 36, height: 36)
+                }
+                .accessibilityLabel("ピン留め操作")
+            }
+
+            Button(role: .destructive) {
+                showBulkDeleteConfirm = true
+            } label: {
+                Image(systemName: "trash")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(selectedTotalCount > 0 ? .red : .secondary)
+                    .frame(width: 36, height: 36)
+            }
+            .disabled(selectedTotalCount == 0)
+            .accessibilityLabel("選択項目を削除")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .svpGlassCapsule(interactive: true)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 12)
+    }
+
     // MARK: グリッド表示
 
     private var documentsGridView: some View {
@@ -1574,9 +1924,14 @@ struct LibraryView: View {
         let count = store.noteCount(in: folder.id)
         let isTargeted = dropTargetFolderID == folder.id
         let isOpening = openingFolderID == folder.id
+        let isSelected = selectedFolderIDs.contains(folder.id)
         return VStack(spacing: 10) {
             Button {
-                setCurrentFolder(folder.id, animatedWithFlap: true)
+                if isSelecting {
+                    toggleFolderSelection(folder.id)
+                } else {
+                    setCurrentFolder(folder.id, animatedWithFlap: true)
+                }
             } label: {
                 Color.clear
                     .aspectRatio(0.74, contentMode: .fit)
@@ -1591,6 +1946,13 @@ struct LibraryView: View {
                         .padding(.horizontal, 2)
                         .padding(.bottom, 4)
                     }
+                    .overlay(alignment: .topTrailing) {
+                        if isSelecting {
+                            selectionBadge(isSelected: isSelected)
+                                .padding(6)
+                        }
+                    }
+                    .opacity(isSelecting && !isSelected ? 0.72 : 1.0)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -1624,6 +1986,14 @@ struct LibraryView: View {
         }
     }
 
+    private func selectionBadge(isSelected: Bool) -> some View {
+        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+            .font(.system(size: 22, weight: .semibold))
+            .symbolRenderingMode(.palette)
+            .foregroundStyle(isSelected ? Color.white : Color.white.opacity(0.95), isSelected ? Color.accentColor : Color.black.opacity(0.28))
+            .shadow(color: .black.opacity(0.22), radius: 2, x: 0, y: 1)
+    }
+
     private func documentGridItem(_ note: NoteItem) -> some View {
         let _ = store.thumbnailVersion
         let thumb = store.thumbnail(for: note, isDark: effectiveIsDark)
@@ -1632,10 +2002,15 @@ struct LibraryView: View {
             guard note.hasPDF, let items = note.pdfAssignmentItems, !items.isEmpty else { return nil }
             return (items.filter(\.isDone).count, items.count)
         }()
+        let isSelected = selectedNoteIDs.contains(note.id)
 
         return VStack(spacing: 10) {
             Button {
-                onOpenNote(note.id)
+                if isSelecting {
+                    toggleNoteSelection(note.id)
+                } else {
+                    onOpenNote(note.id)
+                }
             } label: {
                 NotebookCoverView(
                     note: note,
@@ -1645,6 +2020,13 @@ struct LibraryView: View {
                     assignmentSummary: assignmentSummary,
                     looseLeafCount: looseLeafCount
                 )
+                .overlay(alignment: .topTrailing) {
+                    if isSelecting {
+                        selectionBadge(isSelected: isSelected)
+                            .padding(6)
+                    }
+                }
+                .opacity(isSelecting && !isSelected ? 0.72 : 1.0)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -1719,10 +2101,20 @@ struct LibraryView: View {
             if !visibleFolders.isEmpty {
                 Section("フォルダ") {
                     ForEach(visibleFolders) { folder in
+                        let isFolderSelected = selectedFolderIDs.contains(folder.id)
                         Button {
-                            setCurrentFolder(folder.id)
+                            if isSelecting {
+                                toggleFolderSelection(folder.id)
+                            } else {
+                                setCurrentFolder(folder.id)
+                            }
                         } label: {
                             HStack(spacing: 12) {
+                                if isSelecting {
+                                    Image(systemName: isFolderSelected ? "checkmark.circle.fill" : "circle")
+                                        .font(.title3)
+                                        .foregroundColor(isFolderSelected ? .accentColor : .secondary)
+                                }
                                 Image(systemName: "folder.fill")
                                     .font(.title3)
                                     .foregroundColor(Color(hex: folder.colorHex))
@@ -1760,10 +2152,21 @@ struct LibraryView: View {
                         let _ = store.thumbnailVersion
                         let thumb = store.thumbnail(for: note, isDark: effectiveIsDark)
                         let looseLeafCount = note.isScratchpad ? 0 : store.scratchpads(for: note.id).count
+                        let isNoteSelected = selectedNoteIDs.contains(note.id)
+                        let parentBinder = store.binderContaining(note.id)
                         Button {
-                            onOpenNote(note.id)
+                            if isSelecting {
+                                toggleNoteSelection(note.id)
+                            } else {
+                                onOpenNote(note.id)
+                            }
                         } label: {
                             HStack(spacing: 12) {
+                                if isSelecting {
+                                    Image(systemName: isNoteSelected ? "checkmark.circle.fill" : "circle")
+                                        .font(.title3)
+                                        .foregroundColor(isNoteSelected ? .accentColor : .secondary)
+                                }
                                 NotebookCoverView(
                                     note: note,
                                     thumbnail: thumb,
@@ -1787,10 +2190,14 @@ struct LibraryView: View {
                                         }
                                     }
                                     HStack(spacing: 6) {
-                                        Text(note.hasPDF ? "PDF · \(note.pdfPageCount)p" : (note.isScratchpad ? "ルーズリーフ" : note.paperStyle.title))
+                                        Text(note.isBinder ? "バインダー · \(note.binderSheetIDs?.count ?? 0)枚" : (note.hasPDF ? "PDF · \(note.pdfPageCount)p" : (note.isScratchpad ? "ルーズリーフ" : note.paperStyle.title)))
                                             .font(.caption)
                                             .foregroundColor(.secondary)
-                                        if looseLeafCount > 0 {
+                                        if let b = parentBinder {
+                                            Text("· \(b.title)")
+                                                .font(.caption)
+                                                .foregroundColor(.teal)
+                                        } else if looseLeafCount > 0 {
                                             Text("· リーフ \(looseLeafCount)")
                                                 .font(.caption)
                                                 .foregroundColor(.teal)
@@ -1879,9 +2286,22 @@ struct LibraryView: View {
         Button {
             onOpenNote(note.id)
         } label: {
-            Label("開く", systemImage: "arrow.up.forward.square")
+            Label(note.isBinder ? "バインダーを開く" : "開く", systemImage: "arrow.up.forward.square")
         }
-        if !note.isScratchpad {
+        if note.isBinder {
+            Button {
+                if let newID = store.addSheet(to: note.id) {
+                    onOpenNote(newID)
+                }
+            } label: {
+                Label("新しいシートを追加", systemImage: "note.text.badge.plus")
+            }
+            Button {
+                store.ungroupBinder(note.id)
+            } label: {
+                Label("バインダーを解除（バラす）", systemImage: "square.stack.3d.down.right")
+            }
+        } else if !note.isScratchpad {
             Button {
                 let leafID = store.openOrCreateScratchpad(for: note.id, paperStyle: .grid)
                 onOpenNote(leafID)
@@ -1893,6 +2313,35 @@ struct LibraryView: View {
                 onOpenNote(rid)
             } label: {
                 Label("元のノートを開く", systemImage: "doc.richtext")
+            }
+        }
+        if !note.isBinder && !note.hasPDF {
+            let binders = store.notes.filter(\.isBinder)
+            if !binders.isEmpty {
+                Menu {
+                    ForEach(binders) { binder in
+                        Button {
+                            store.attachSheets([note.id], to: binder.id)
+                        } label: {
+                            HStack {
+                                Text(binder.title)
+                                if binder.binderSheetIDs?.contains(note.id) == true {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    Label("バインダーに追加", systemImage: "books.vertical")
+                }
+            } else {
+                Button {
+                    newBinderTitle = note.title
+                    pendingBinderSheetIDs = [note.id]
+                    showNewBinderAlert = true
+                } label: {
+                    Label("新規バインダーにまとめる…", systemImage: "books.vertical")
+                }
             }
         }
         Button {

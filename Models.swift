@@ -269,6 +269,12 @@ struct NoteItem: Identifiable, Codable, Equatable {
     var isLandscapePaper: Bool?
     /// ノートごとの表示モード（nil = 既定の .noteOnly）
     var workspaceModeRaw: String?
+    /// 複数ルーズリーフをまとめたバインダーのシート ID 一覧（nil = 通常ノート / 単体ルーズリーフ）
+    var binderSheetIDs: [UUID]?
+
+    var isBinder: Bool {
+        binderSheetIDs != nil
+    }
 
     func paperSheetPointSize() -> CGSize? {
         guard let base = paperSize?.aspectSize else { return nil }
@@ -307,7 +313,8 @@ struct NoteItem: Identifiable, Codable, Equatable {
         isStandaloneLooseLeaf: Bool? = nil,
         paperSize: LooseLeafPaperSize? = nil,
         isLandscapePaper: Bool? = nil,
-        workspaceModeRaw: String? = nil
+        workspaceModeRaw: String? = nil,
+        binderSheetIDs: [UUID]? = nil
     ) {
         self.id = id
         self.title = title
@@ -333,6 +340,7 @@ struct NoteItem: Identifiable, Codable, Equatable {
         self.paperSize = paperSize
         self.isLandscapePaper = isLandscapePaper
         self.workspaceModeRaw = workspaceModeRaw
+        self.binderSheetIDs = binderSheetIDs
     }
 
     init(from decoder: Decoder) throws {
@@ -361,6 +369,7 @@ struct NoteItem: Identifiable, Codable, Equatable {
         paperSize = try c.decodeIfPresent(LooseLeafPaperSize.self, forKey: .paperSize)
         isLandscapePaper = try c.decodeIfPresent(Bool.self, forKey: .isLandscapePaper)
         workspaceModeRaw = try c.decodeIfPresent(String.self, forKey: .workspaceModeRaw)
+        binderSheetIDs = try c.decodeIfPresent([UUID].self, forKey: .binderSheetIDs)
     }
 }
 
@@ -525,6 +534,185 @@ final class NoteStore: ObservableObject {
         notes[index].updatedAt = Date()
         dirtyIndex = true
         saveIndexNow()
+    }
+
+    func moveNotes(_ ids: Set<UUID>, to folderID: UUID?) {
+        guard !ids.isEmpty else { return }
+        var changed = false
+        let now = Date()
+        for index in notes.indices where ids.contains(notes[index].id) && notes[index].returnNoteID == nil {
+            if notes[index].folderID != folderID {
+                notes[index].folderID = folderID
+                notes[index].updatedAt = now
+                changed = true
+            }
+        }
+        if changed {
+            dirtyIndex = true
+            saveIndexNow()
+        }
+    }
+
+    func setPinned(_ pinned: Bool, for ids: Set<UUID>) {
+        guard !ids.isEmpty else { return }
+        var changed = false
+        for index in notes.indices where ids.contains(notes[index].id) {
+            if notes[index].isPinned != pinned {
+                notes[index].isPinned = pinned
+                changed = true
+            }
+        }
+        if changed {
+            dirtyIndex = true
+            saveIndexNow()
+        }
+    }
+
+    func deleteNotes(_ ids: Set<UUID>) {
+        guard !ids.isEmpty else { return }
+        for id in ids {
+            deleteNote(id)
+        }
+    }
+
+    func deleteFolders(_ ids: Set<UUID>) {
+        guard !ids.isEmpty else { return }
+        for id in ids {
+            deleteFolder(id)
+        }
+    }
+
+    // MARK: バインダー（複数ルーズリーフの結合・管理）
+
+    func binderSheets(for binderID: UUID) -> [NoteItem] {
+        guard let binder = notes.first(where: { $0.id == binderID }),
+              let ids = binder.binderSheetIDs else { return [] }
+        return ids.compactMap { sid in notes.first(where: { $0.id == sid }) }
+    }
+
+    func binderContaining(_ sheetID: UUID) -> NoteItem? {
+        notes.first { note in
+            note.binderSheetIDs?.contains(sheetID) == true
+        }
+    }
+
+    @discardableResult
+    func createBinder(title: String? = nil, sheetIDs: [UUID], folderID: UUID? = nil) -> UUID {
+        flush()
+        let validIDs = sheetIDs.filter { sid in
+            notes.contains(where: { $0.id == sid && !$0.isBinder && !$0.hasPDF })
+        }
+        // 重複を除いて順序を保持
+        var seen = Set<UUID>()
+        let uniqueIDs = validIDs.filter { seen.insert($0).inserted }
+
+        let trimmed = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let existing = Set(notes.map(\.title))
+        var name = trimmed
+        if name.isEmpty {
+            var idx = 1
+            while existing.contains("バインダー \(idx)") {
+                idx += 1
+            }
+            name = "バインダー \(idx)"
+        }
+
+        // 他バインダーに含まれていたシートは移籍する
+        for i in notes.indices where notes[i].binderSheetIDs != nil {
+            let filtered = (notes[i].binderSheetIDs ?? []).filter { !uniqueIDs.contains($0) }
+            if filtered.count != (notes[i].binderSheetIDs?.count ?? 0) {
+                notes[i].binderSheetIDs = filtered
+                notes[i].updatedAt = Date()
+            }
+        }
+
+        let binder = NoteItem(
+            title: name,
+            paperStyle: .grid,
+            folderID: folderID,
+            binderSheetIDs: uniqueIDs
+        )
+        notes.append(binder)
+        dirtyIndex = true
+        saveIndexNow()
+        thumbnailVersion &+= 1
+        return binder.id
+    }
+
+    @discardableResult
+    func addSheet(
+        to binderID: UUID,
+        paperStyle: PaperStyle = .grid,
+        paperSize: LooseLeafPaperSize = .a4,
+        isLandscape: Bool = false
+    ) -> UUID? {
+        guard let bIdx = notes.firstIndex(where: { $0.id == binderID && $0.isBinder }) else { return nil }
+        let folderID = notes[bIdx].folderID
+        let sheetID = addLooseLeaf(
+            paperStyle: paperStyle,
+            paperSize: paperSize,
+            isLandscape: isLandscape,
+            folderID: folderID
+        )
+        if let updatedIdx = notes.firstIndex(where: { $0.id == binderID }) {
+            var list = notes[updatedIdx].binderSheetIDs ?? []
+            list.append(sheetID)
+            notes[updatedIdx].binderSheetIDs = list
+            notes[updatedIdx].updatedAt = Date()
+            dirtyIndex = true
+            saveIndexNow()
+            thumbnailVersion &+= 1
+        }
+        return sheetID
+    }
+
+    func attachSheets(_ sheetIDs: [UUID], to binderID: UUID) {
+        guard let bIdx = notes.firstIndex(where: { $0.id == binderID && $0.isBinder }) else { return }
+        var current = notes[bIdx].binderSheetIDs ?? []
+        var changed = false
+        for sid in sheetIDs {
+            guard sid != binderID,
+                  notes.contains(where: { $0.id == sid && !$0.isBinder && !$0.hasPDF }) else { continue }
+            // 他バインダーから外す
+            for i in notes.indices where i != bIdx && notes[i].binderSheetIDs?.contains(sid) == true {
+                notes[i].binderSheetIDs?.removeAll { $0 == sid }
+            }
+            if !current.contains(sid) {
+                current.append(sid)
+                changed = true
+            }
+        }
+        if changed {
+            notes[bIdx].binderSheetIDs = current
+            notes[bIdx].updatedAt = Date()
+            dirtyIndex = true
+            saveIndexNow()
+            thumbnailVersion &+= 1
+        }
+    }
+
+    func removeSheet(_ sheetID: UUID, from binderID: UUID) {
+        guard let bIdx = notes.firstIndex(where: { $0.id == binderID && $0.isBinder }) else { return }
+        guard notes[bIdx].binderSheetIDs?.contains(sheetID) == true else { return }
+        notes[bIdx].binderSheetIDs?.removeAll { $0 == sheetID }
+        notes[bIdx].updatedAt = Date()
+        dirtyIndex = true
+        saveIndexNow()
+        thumbnailVersion &+= 1
+    }
+
+    func reorderBinderSheets(_ binderID: UUID, newOrder: [UUID]) {
+        guard let bIdx = notes.firstIndex(where: { $0.id == binderID && $0.isBinder }) else { return }
+        notes[bIdx].binderSheetIDs = newOrder
+        notes[bIdx].updatedAt = Date()
+        dirtyIndex = true
+        saveIndexNow()
+        thumbnailVersion &+= 1
+    }
+
+    func ungroupBinder(_ binderID: UUID) {
+        guard notes.contains(where: { $0.id == binderID && $0.isBinder }) else { return }
+        deleteNote(binderID)
     }
 
     func togglePin(_ id: UUID) {
@@ -711,6 +899,10 @@ final class NoteStore: ObservableObject {
         flush()
 
         notes.remove(at: index)
+        // 削除されたシートを各バインダーの参照から外す
+        for i in notes.indices where notes[i].binderSheetIDs?.contains(id) == true {
+            notes[i].binderSheetIDs?.removeAll { $0 == id }
+        }
         splitDrawings[id] = nil
         overlayDrawings[id] = nil
         screenshots[id] = nil

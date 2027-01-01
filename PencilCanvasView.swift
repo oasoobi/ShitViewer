@@ -263,6 +263,11 @@ final class NoteCanvasHostView: UIView {
     private let deskOverlayView = UIView()
     private let deskMaskLayer = CAShapeLayer()
     private let paperBorderLayer = CAShapeLayer()
+    private let pdfGapOverlayView = UIView()
+    private let pdfGapMaskLayer = CAShapeLayer()
+    private let pdfGapBorderLayer = CAShapeLayer()
+    var isApplyingPDFInkGuard = false
+    private var lastPDFStrokeCount: Int = 0
 
     var fixedPaperSize: CGSize? = nil {
         didSet {
@@ -416,6 +421,8 @@ final class NoteCanvasHostView: UIView {
         deskOverlayView.isHidden = (fixedPaperSize == nil)
         deskMaskLayer.fillColor = deskColor.cgColor
         paperBorderLayer.strokeColor = (isDarkPaper ? UIColor.white.withAlphaComponent(0.18) : UIColor.black.withAlphaComponent(0.14)).cgColor
+        pdfGapMaskLayer.fillColor = paperBase.cgColor
+        pdfGapBorderLayer.strokeColor = (isDarkPaper ? UIColor(white: 0.28, alpha: 1) : UIColor(white: 0.84, alpha: 1)).cgColor
         canvasView.backgroundColor = .clear
         updatePattern(force: true)
         if fixedPaperSize != nil {
@@ -484,6 +491,16 @@ final class NoteCanvasHostView: UIView {
         deskOverlayView.layer.addSublayer(paperBorderLayer)
         addSubview(deskOverlayView)
 
+        pdfGapOverlayView.isUserInteractionEnabled = false
+        pdfGapOverlayView.backgroundColor = .clear
+        pdfGapOverlayView.isHidden = true
+        pdfGapMaskLayer.fillRule = .evenOdd
+        pdfGapOverlayView.layer.addSublayer(pdfGapMaskLayer)
+        pdfGapBorderLayer.fillColor = UIColor.clear.cgColor
+        pdfGapBorderLayer.lineWidth = 1
+        pdfGapOverlayView.layer.addSublayer(pdfGapBorderLayer)
+        addSubview(pdfGapOverlayView)
+
         transformOverlay.isHidden = true
         transformOverlay.isUserInteractionEnabled = false
         transformOverlay.canvasView = canvasView
@@ -503,6 +520,9 @@ final class NoteCanvasHostView: UIView {
         }
         if deskOverlayView.frame != bounds {
             deskOverlayView.frame = bounds
+        }
+        if pdfGapOverlayView.frame != bounds {
+            pdfGapOverlayView.frame = bounds
         }
         if transformOverlay.frame != bounds {
             transformOverlay.frame = bounds
@@ -699,6 +719,96 @@ final class NoteCanvasHostView: UIView {
         bringSubviewToFront(transformOverlay)
     }
 
+    func updatePDFGapOverlay() {
+        guard fixedPaperSize == nil, pdfDocument != nil, !pdfPageRects.isEmpty, bounds.width > 20 else {
+            pdfGapOverlayView.isHidden = true
+            return
+        }
+        pdfGapOverlayView.isHidden = false
+        if pdfGapOverlayView.frame != bounds {
+            pdfGapOverlayView.frame = bounds
+        }
+        let z = max(canvasView.zoomScale, 0.15)
+        let outerPath = UIBezierPath(rect: bounds)
+        let borderPath = UIBezierPath()
+        for entry in pdfPageRects {
+            let scaled = CGRect(
+                x: entry.baseRect.minX * z,
+                y: entry.baseRect.minY * z,
+                width: entry.baseRect.width * z,
+                height: entry.baseRect.height * z
+            )
+            let inHost = canvasView.convert(scaled, to: self)
+            if inHost.maxY < -20 || inHost.minY > bounds.height + 20 { continue }
+            let rectPath = UIBezierPath(rect: inHost)
+            outerPath.append(rectPath)
+            borderPath.append(rectPath)
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        pdfGapMaskLayer.frame = bounds
+        pdfGapMaskLayer.path = outerPath.cgPath
+        pdfGapBorderLayer.frame = bounds
+        pdfGapBorderLayer.path = borderPath.cgPath
+        CATransaction.commit()
+        bringSubviewToFront(pdfGapOverlayView)
+        bringSubviewToFront(transformOverlay)
+    }
+
+    func resetPDFStrokeGuard() {
+        lastPDFStrokeCount = canvasView.drawing.strokes.count
+    }
+
+    /// PDF の余白・ページ境界ギャップから開始された新規ストロークを除外する
+    /// 戻り値: true の場合は canvasView.drawing を差し替え済み
+    @discardableResult
+    func enforcePDFPageBoundsOnNewStrokes() -> Bool {
+        guard pdfDocument != nil, !pdfPageRects.isEmpty else {
+            lastPDFStrokeCount = canvasView.drawing.strokes.count
+            return false
+        }
+        let strokes = canvasView.drawing.strokes
+        let currentCount = strokes.count
+        guard currentCount > lastPDFStrokeCount else {
+            lastPDFStrokeCount = currentCount
+            return false
+        }
+
+        let grace: CGFloat = 2.0
+        let allowedRects = pdfPageRects.map { $0.baseRect.insetBy(dx: -grace, dy: -grace) }
+        var kept = Array(strokes.prefix(lastPDFStrokeCount))
+        var droppedAny = false
+
+        for stroke in strokes.suffix(from: lastPDFStrokeCount) {
+            let startsInsidePage: Bool
+            if stroke.path.count > 0 {
+                let firstLoc = stroke.path[0].location
+                startsInsidePage = allowedRects.contains(where: { $0.contains(firstLoc) })
+            } else {
+                let b = stroke.renderBounds
+                startsInsidePage = allowedRects.contains(where: { $0.intersects(b) })
+            }
+            if startsInsidePage {
+                kept.append(stroke)
+            } else {
+                droppedAny = true
+            }
+        }
+
+        if droppedAny {
+            isApplyingPDFInkGuard = true
+            let filtered = PKDrawing(strokes: kept)
+            canvasView.drawing = filtered
+            lastPDFStrokeCount = filtered.strokes.count
+            DispatchQueue.main.async { [weak self] in
+                self?.isApplyingPDFInkGuard = false
+            }
+            return true
+        }
+        lastPDFStrokeCount = currentCount
+        return false
+    }
+
     func ensureContentCoversViewportAfterZoom(forcePattern: Bool) {
         if fixedPaperSize != nil {
             centerFixedPaper()
@@ -751,6 +861,7 @@ final class NoteCanvasHostView: UIView {
         canvasView.sendSubviewToBack(underlayView)
         updatePattern(force: forcePattern)
         layoutPDFPages(zoomScale: z, forceRender: forcePattern)
+        updatePDFGapOverlay()
         let screenshotBaseW = (pdfDocument != nil) ? baseWidth : max(bounds.width, 1)
         layoutScreenshot(baseWidth: screenshotBaseW, zoomScale: z)
     }
@@ -1753,6 +1864,7 @@ struct NoteCanvasRepresentable: UIViewRepresentable {
         host.isDarkPaper = isDarkPaper
         canvas.drawingPolicy = drawingPolicy
         canvas.drawing = initialDrawing
+        host.resetPDFStrokeGuard()
         canvas.delegate = context.coordinator
 
         host.paperStyle = paperStyle
@@ -1907,8 +2019,15 @@ struct NoteCanvasRepresentable: UIViewRepresentable {
         }
 
         func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
-            if hostView?.pdfDocument == nil {
-                hostView?.ensureContentCoversViewportAfterZoom(forcePattern: false)
+            guard let host = hostView else {
+                parent.onDrawingChange(canvasView.drawing)
+                return
+            }
+            if host.isApplyingPDFInkGuard { return }
+            if host.pdfDocument != nil {
+                _ = host.enforcePDFPageBoundsOnNewStrokes()
+            } else {
+                host.ensureContentCoversViewportAfterZoom(forcePattern: false)
             }
             parent.onDrawingChange(canvasView.drawing)
         }

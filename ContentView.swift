@@ -303,6 +303,8 @@ struct ContentView: View {
     @State private var showPDFImporter = false
     @State private var showAssignmentSheet = false
     @State private var activeAssignmentID: UUID? = nil
+    @State private var activeBinderID: UUID? = nil
+    @State private var showBinderManagerSheet = false
     @State private var pdfImportError: String? = nil
     @State private var shareItems: [Any] = []
     @State private var showShareSheet = false
@@ -419,10 +421,28 @@ struct ContentView: View {
                     sidebarSelection: $librarySelection,
                     onOpenNote: { id in
                         isStandaloneWebOnly = false
-                        store.select(id)
-                        let opened = store.notes.first(where: { $0.id == id })
-                        activeAssignmentID = opened?.assignmentItemID
-                        applyOpenedNoteContext(for: id)
+                        let targetID: UUID
+                        if let opened = store.notes.first(where: { $0.id == id }), opened.isBinder {
+                            activeBinderID = opened.id
+                            let sheets = store.binderSheets(for: opened.id)
+                            if let first = sheets.first {
+                                targetID = first.id
+                            } else if let created = store.addSheet(to: opened.id) {
+                                targetID = created
+                            } else {
+                                targetID = id
+                            }
+                        } else if let parentBinder = store.binderContaining(id) {
+                            activeBinderID = parentBinder.id
+                            targetID = id
+                        } else {
+                            activeBinderID = nil
+                            targetID = id
+                        }
+                        store.select(targetID)
+                        let openedTarget = store.notes.first(where: { $0.id == targetID })
+                        activeAssignmentID = openedTarget?.assignmentItemID
+                        applyOpenedNoteContext(for: targetID)
                         withAnimation(.spring(response: 0.32, dampingFraction: 0.92)) {
                             showLibrary = false
                         }
@@ -1375,7 +1395,8 @@ struct ContentView: View {
                 if let note = store.selectedNote {
                     let hasPDF = note.hasPDF
                     let hasReturnTarget = (note.returnNoteID.flatMap { rid in store.notes.contains(where: { $0.id == rid }) ? rid : nil }) != nil
-                    let showBottomNoteBar = hasPDF || hasReturnTarget
+                    let activeBinder = activeBinderID.flatMap { bid in store.notes.first(where: { $0.id == bid && $0.isBinder }) }
+                    let showBottomNoteBar = hasPDF || hasReturnTarget || activeBinder != nil
                     let noteBottomBarHeight: CGFloat = showBottomNoteBar ? (62 + bottomInset) : 0
                     let adjustedNoteFrame = noteFrame
                     let sheetPointSize = hasPDF ? nil : note.paperSheetPointSize()
@@ -1451,6 +1472,25 @@ struct ContentView: View {
                         notePDFControlBar(note: note, bottomInset: bottomInset)
                             .frame(width: max(noteFrame.width, 1), height: noteBottomBarHeight)
                             .position(x: noteFrame.midX, y: noteFrame.maxY - noteBottomBarHeight / 2)
+                    } else if let binder = activeBinder {
+                        binderControlBar(binder: binder, currentSheet: note, bottomInset: bottomInset)
+                            .frame(width: max(noteFrame.width, 1), height: noteBottomBarHeight)
+                            .position(x: noteFrame.midX, y: noteFrame.maxY - noteBottomBarHeight / 2)
+                            .sheet(isPresented: $showBinderManagerSheet) {
+                                BinderManagerSheet(
+                                    store: store,
+                                    binderID: binder.id,
+                                    onSelectSheet: { sid in
+                                        store.select(sid)
+                                        applyOpenedNoteContext(for: sid)
+                                        showBinderManagerSheet = false
+                                    },
+                                    onUngroup: {
+                                        activeBinderID = nil
+                                        showBinderManagerSheet = false
+                                    }
+                                )
+                            }
                     } else if let returnID = note.returnNoteID,
                               store.notes.contains(where: { $0.id == returnID }) {
                         scratchpadControlBar(note: note, returnID: returnID, bottomInset: bottomInset)
@@ -2014,6 +2054,119 @@ struct ContentView: View {
     private func removeScreenshot() {
         guard let id = store.selectedNoteID else { return }
         store.removeScreenshot(for: id)
+    }
+
+    private func binderControlBar(binder: NoteItem, currentSheet: NoteItem, bottomInset: CGFloat) -> some View {
+        let sheets = store.binderSheets(for: binder.id)
+        let currentIndex = sheets.firstIndex(where: { $0.id == currentSheet.id }) ?? 0
+        let canPrev = currentIndex > 0
+        let canNext = currentIndex + 1 < sheets.count
+
+        return HStack(spacing: 8) {
+            // 前後シート移動
+            HStack(spacing: 2) {
+                Button {
+                    guard canPrev else { return }
+                    let target = sheets[currentIndex - 1].id
+                    store.select(target)
+                    applyOpenedNoteContext(for: target)
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(width: 38, height: 38)
+                        .foregroundColor(canPrev ? .primary : .secondary)
+                        .opacity(canPrev ? 1 : 0.35)
+                }
+                .disabled(!canPrev)
+
+                Text("\(sheets.isEmpty ? 0 : currentIndex + 1)/\(sheets.count)")
+                    .font(.caption.weight(.bold).monospacedDigit())
+                    .foregroundColor(.primary)
+                    .padding(.horizontal, 4)
+
+                Button {
+                    guard canNext else { return }
+                    let target = sheets[currentIndex + 1].id
+                    store.select(target)
+                    applyOpenedNoteContext(for: target)
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(width: 38, height: 38)
+                        .foregroundColor(canNext ? .primary : .secondary)
+                        .opacity(canNext ? 1 : 0.35)
+                }
+                .disabled(!canNext)
+            }
+            .padding(.horizontal, 4)
+            .frame(height: 46)
+            .svpGlassCapsule()
+
+            // シート番号 / タイトル横スクロール
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(Array(sheets.enumerated()), id: \.element.id) { idx, sheet in
+                        let isActive = sheet.id == currentSheet.id
+                        Button {
+                            store.select(sheet.id)
+                            applyOpenedNoteContext(for: sheet.id)
+                        } label: {
+                            Text("\(idx + 1). \(sheet.title)")
+                                .font(.caption.weight(isActive ? .bold : .medium))
+                                .lineLimit(1)
+                                .padding(.horizontal, 12)
+                                .frame(height: 36)
+                                .background(
+                                    isActive ? Color.teal : Color.clear,
+                                    in: Capsule()
+                                )
+                                .foregroundColor(isActive ? .white : .primary)
+                        }
+                        .buttonStyle(SVPTapButtonStyle())
+                    }
+                }
+                .padding(.horizontal, 6)
+            }
+            .frame(height: 46)
+            .svpGlassCapsule()
+
+            // シート追加
+            Button {
+                let style = currentSheet.paperStyle
+                let size = currentSheet.paperSize ?? .a4
+                let land = currentSheet.isLandscapePaper ?? false
+                if let newID = store.addSheet(to: binder.id, paperStyle: style, paperSize: size, isLandscape: land) {
+                    store.select(newID)
+                    applyOpenedNoteContext(for: newID)
+                }
+            } label: {
+                Image(systemName: "plus")
+                    .font(.body.weight(.semibold))
+                    .foregroundColor(.teal)
+                    .frame(width: 46, height: 46)
+                    .svpGlassCapsule(interactive: true)
+            }
+            .buttonStyle(SVPTapButtonStyle())
+            .accessibilityLabel("シートを追加")
+
+            // バインダー管理
+            Button {
+                showBinderManagerSheet = true
+            } label: {
+                Image(systemName: "list.bullet")
+                    .font(.body.weight(.semibold))
+                    .foregroundColor(.primary)
+                    .frame(width: 46, height: 46)
+                    .svpGlassCapsule(interactive: true)
+            }
+            .buttonStyle(SVPTapButtonStyle())
+            .accessibilityLabel("バインダーを管理")
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 8)
+        .padding(.bottom, 8 + bottomInset)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .svpGlassBar()
     }
 
     private func notePDFControlBar(note: NoteItem, bottomInset: CGFloat) -> some View {
@@ -2817,18 +2970,18 @@ private struct NoteListSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     private enum ListFilter: String, CaseIterable, Identifiable {
-        case all
         case looseLeafOnly
+        case all
         var id: String { rawValue }
         var title: String {
             switch self {
-            case .all: return "すべて"
             case .looseLeafOnly: return "ルーズリーフのみ"
+            case .all: return "すべて"
             }
         }
     }
 
-    @State private var filter: ListFilter = .all
+    @State private var filter: ListFilter = .looseLeafOnly
     @State private var renameTarget: NoteItem?
     @State private var renameText: String = ""
     @State private var deleteTarget: NoteItem?
@@ -3623,6 +3776,7 @@ private struct SettingsSheet: View {
     @State private var copied: Bool = false
 
     // バックアップ（.zip）状態
+    @StateObject private var driveSync = GoogleDriveSyncManager.shared
     @State private var backupDocument = BackupFileDocument()
     @State private var backupFileName: String = "StudyViewer-Backup.zip"
     @State private var showBackupExporter: Bool = false
@@ -3632,6 +3786,7 @@ private struct SettingsSheet: View {
     @State private var backupAlertTitle: String = ""
     @State private var backupAlertMessage: String = ""
     @State private var showBackupAlert: Bool = false
+    @State private var copiedRedirectURI: Bool = false
 
     var body: some View {
         NavigationStack {
@@ -3672,7 +3827,130 @@ private struct SettingsSheet: View {
                 } header: {
                     Text("バックアップ（Google Drive / iCloud）")
                 } footer: {
-                    Text("iPad の「ファイル」アプリで Google Drive を有効にしておくと、そのまま Google Drive へ保存・復元できます（OAuth 設定・課金ゼロ）。復元すると現在の全ノートが選択したバックアップの内容に置き換わります。")
+                    Text("iPad の「ファイル」アプリで Google Drive を有効にしておくと、そのまま Google Drive へ保存・復元できます。復元すると現在の全ノートが選択したバックアップの内容に置き換わります。")
+                }
+
+                Section {
+                    TextField("iOS OAuth クライアント ID（...apps.googleusercontent.com）", text: $driveSync.clientID)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled(true)
+                        .font(.caption.monospaced())
+
+                    if let redirectURI = driveSync.redirectURI {
+                        HStack {
+                            Text(redirectURI)
+                                .font(.caption2.monospaced())
+                                .foregroundColor(.secondary)
+                                .lineLimit(2)
+                                .textSelection(.enabled)
+                            Spacer()
+                            Button(copiedRedirectURI ? "コピー済" : "コピー") {
+                                UIPasteboard.general.string = redirectURI
+                                copiedRedirectURI = true
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                                    copiedRedirectURI = false
+                                }
+                            }
+                            .font(.caption.weight(.semibold))
+                        }
+                    }
+
+                    if driveSync.isSignedIn {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Label(driveSync.userEmail ?? "Google アカウント接続済み", systemImage: "checkmark.circle.fill")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundColor(.green)
+                            if let syncDate = driveSync.lastSyncDate {
+                                Text("最終同期: \(formatDriveDate(syncDate))")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                            if let remoteDate = driveSync.lastRemoteModified {
+                                let sizeLabel = driveSync.lastRemoteSizeBytes.map { "（\(formatByteSize($0))）" } ?? ""
+                                Text("Drive 上のバックアップ: \(formatDriveDate(remoteDate))\(sizeLabel)")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            } else {
+                                Text("Drive 上にまだバックアップはありません")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                        .padding(.vertical, 2)
+
+                        Button {
+                            Task {
+                                await driveSync.uploadBackup(from: store)
+                            }
+                        } label: {
+                            HStack {
+                                Label("今すぐ Google ドライブへ同期", systemImage: "icloud.and.arrow.up")
+                                if driveSync.isWorking {
+                                    Spacer()
+                                    ProgressView()
+                                }
+                            }
+                        }
+                        .disabled(driveSync.isWorking)
+
+                        Button {
+                            Task {
+                                if let result = await driveSync.downloadLatestBackup(inspectWith: store) {
+                                    pendingRestoreURL = result.url
+                                    pendingRestoreSummary = result.summary
+                                }
+                            }
+                        } label: {
+                            Label("Google ドライブから復元…", systemImage: "icloud.and.arrow.down")
+                        }
+                        .disabled(driveSync.isWorking)
+
+                        Button {
+                            Task {
+                                await driveSync.checkRemoteStatus()
+                            }
+                        } label: {
+                            Label("Drive の更新日時を確認", systemImage: "arrow.clockwise")
+                        }
+                        .disabled(driveSync.isWorking)
+
+                        Button(role: .destructive) {
+                            driveSync.signOut()
+                        } label: {
+                            Label("Google アカウントの接続を解除", systemImage: "rectangle.portrait.and.arrow.right")
+                        }
+                        .disabled(driveSync.isWorking)
+                    } else {
+                        Button {
+                            Task {
+                                await driveSync.signIn()
+                            }
+                        } label: {
+                            HStack {
+                                Label("Google ドライブに接続（OAuth）", systemImage: "person.badge.key")
+                                if driveSync.isWorking {
+                                    Spacer()
+                                    ProgressView()
+                                }
+                            }
+                        }
+                        .disabled(driveSync.isWorking || !driveSync.isClientIDValid)
+                    }
+
+                    if let status = driveSync.statusMessage {
+                        Text(status)
+                            .font(.caption)
+                            .foregroundColor(.green)
+                    }
+                    if let err = driveSync.errorMessage {
+                        Text(err)
+                            .font(.caption)
+                            .foregroundColor(.red)
+                    }
+                } header: {
+                    Text("Google ドライブ同期（OAuth 2.0 PKCE）")
+                } footer: {
+                    Text("Google Cloud Console で作成した「iOS」タイプの OAuth クライアント ID を入力すると、PKCE（クライアントシークレット不要）で drive.file スコープに安全接続できます。認証情報は端末の Keychain にのみ保存され、リポジトリには一切含まれません。Drive 内の「StudyViewer/StudyViewer-Latest.zip」を同期します。")
                 }
 
                 Section {
@@ -3853,6 +4131,11 @@ private struct SettingsSheet: View {
             } message: {
                 Text(backupAlertMessage)
             }
+            .task {
+                if driveSync.isSignedIn {
+                    await driveSync.checkRemoteStatus()
+                }
+            }
         }
     }
 
@@ -3863,6 +4146,12 @@ private struct SettingsSheet: View {
         let fmt = DateFormatter()
         fmt.dateFormat = "yyyy/M/d H:mm"
         return "最終バックアップ: \(fmt.string(from: date))"
+    }
+
+    private func formatDriveDate(_ date: Date) -> String {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyy/M/d H:mm"
+        return fmt.string(from: date)
     }
 
     private func formatByteSize(_ bytes: Int64) -> String {
@@ -4560,3 +4849,146 @@ private struct AddAssignmentItemSheet: View {
         }
     }
 }
+
+// MARK: - バインダー管理シート
+
+private struct BinderManagerSheet: View {
+    @ObservedObject var store: NoteStore
+    let binderID: UUID
+    let onSelectSheet: (UUID) -> Void
+    let onUngroup: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var binderName: String = ""
+    @State private var showUngroupConfirm = false
+
+    private var binder: NoteItem? {
+        store.notes.first(where: { $0.id == binderID })
+    }
+
+    private var sheets: [NoteItem] {
+        store.binderSheets(for: binderID)
+    }
+
+    private var attachableCandidates: [NoteItem] {
+        let existingIDs = Set(binder?.binderSheetIDs ?? [])
+        return store.notes.filter { !$0.isBinder && !$0.hasPDF && !existingIDs.contains($0.id) }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("バインダー名") {
+                    HStack {
+                        TextField("バインダー名", text: $binderName)
+                        Button("保存") {
+                            store.rename(binderID, to: binderName)
+                        }
+                        .disabled(binderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+
+                Section {
+                    if sheets.isEmpty {
+                        Text("シートがありません")
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                    } else {
+                        ForEach(Array(sheets.enumerated()), id: \.element.id) { idx, sheet in
+                            Button {
+                                onSelectSheet(sheet.id)
+                            } label: {
+                                HStack {
+                                    Text("\(idx + 1)")
+                                        .font(.caption.weight(.bold).monospacedDigit())
+                                        .foregroundColor(.white)
+                                        .frame(width: 24, height: 24)
+                                        .background(Color.teal, in: Circle())
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(sheet.title)
+                                            .foregroundColor(.primary)
+                                        Text("\(sheet.paperStyle.title)\(sheet.paperSize.map { $0 == .unlimited ? "" : " · \($0.title)\(sheet.isLandscapePaper == true ? "横" : "縦")" } ?? "")")
+                                            .font(.caption)
+                                            .foregroundColor(.secondary)
+                                    }
+                                    Spacer()
+                                    if store.selectedNoteID == sheet.id {
+                                        Image(systemName: "checkmark")
+                                            .foregroundColor(.accentColor)
+                                    }
+                                }
+                            }
+                            .swipeActions(edge: .trailing) {
+                                Button("外す", role: .destructive) {
+                                    store.removeSheet(sheet.id, from: binderID)
+                                }
+                            }
+                        }
+                        .onMove { from, to in
+                            var ids = sheets.map(\.id)
+                            ids.move(fromOffsets: from, toOffset: to)
+                            store.reorderBinderSheets(binderID, newOrder: ids)
+                        }
+                    }
+                } header: {
+                    Text("含まれるシート（ドラッグで並び替え）")
+                } footer: {
+                    Text("左スワイプでバインダーから外せます（元の書き込みは単体ルーズリーフとして残ります）。")
+                }
+
+                Section {
+                    Button {
+                        if let newID = store.addSheet(to: binderID) {
+                            onSelectSheet(newID)
+                        }
+                    } label: {
+                        Label("新しいルーズリーフを追加", systemImage: "note.text.badge.plus")
+                    }
+
+                    if !attachableCandidates.isEmpty {
+                        Menu {
+                            ForEach(attachableCandidates) { candidate in
+                                Button(candidate.title) {
+                                    store.attachSheets([candidate.id], to: binderID)
+                                }
+                            }
+                        } label: {
+                            Label("既存のルーズリーフを追加", systemImage: "plus.square.on.square")
+                        }
+                    }
+                }
+
+                Section {
+                    Button(role: .destructive) {
+                        showUngroupConfirm = true
+                    } label: {
+                        Label("バインダーを解除（バラす）", systemImage: "square.stack.3d.down.right")
+                    }
+                } footer: {
+                    Text("解除しても中のルーズリーフと書き込みは削除されず、すべて単体で残ります。")
+                }
+            }
+            .navigationTitle(binder?.title ?? "バインダー")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    EditButton()
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("閉じる") { dismiss() }
+                }
+            }
+            .onAppear {
+                binderName = binder?.title ?? ""
+            }
+            .confirmationDialog("バインダーを解除しますか？", isPresented: $showUngroupConfirm, titleVisibility: .visible) {
+                Button("解除する（シートは残す）", role: .destructive) {
+                    store.ungroupBinder(binderID)
+                    onUngroup()
+                }
+                Button("キャンセル", role: .cancel) {}
+            }
+        }
+    }
+}
+
