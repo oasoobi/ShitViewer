@@ -1179,68 +1179,95 @@ final class StrokeTransformOverlayView: UIView {
         addSubview(hintPill)
     }
 
+    /// Notability の投げ縄メニュー風：白いすりガラスのピルに、文字だけの項目を
+    /// 細い区切り線で並べる。色付きチップやベタ塗りのボタンは使わない。
     private func setupActionBar() {
-        actionBar.layer.cornerRadius = 14
+        // Notability のメニューは紙の上でも白いピルなので、ダーク紙でも
+        // 白く見えるようライト表示に固定し、文字はダークにする。
+        actionBar.overrideUserInterfaceStyle = .light
+        actionBar.layer.cornerRadius = 22
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
-            // iOS 標準の Liquid Glass にする（ベタ背景・枠線・影はガラスに任せる）。
+            // iOS 標準の Liquid Glass（白でティントしてすりガラス風に）。
             actionBar.backgroundColor = .clear
             actionBar.layer.borderWidth = 0
             actionBar.layer.shadowOpacity = 0
-            actionBar.glassEffect = UIGlassEffect(style: .regular)
+            actionBar.glassEffect = UIGlassEffect(style: .regular, tintColor: UIColor.white.withAlphaComponent(0.85))
         } else {
-            actionBar.backgroundColor = UIColor.secondarySystemBackground.withAlphaComponent(0.97)
-            actionBar.layer.borderColor = UIColor.separator.cgColor
+            actionBar.backgroundColor = UIColor.white.withAlphaComponent(0.92)
+            actionBar.layer.borderColor = UIColor.black.withAlphaComponent(0.08).cgColor
             actionBar.layer.borderWidth = 0.5
             actionBar.layer.shadowColor = UIColor.black.cgColor
-            actionBar.layer.shadowOpacity = 0.2
-            actionBar.layer.shadowRadius = 8
+            actionBar.layer.shadowOpacity = 0.18
+            actionBar.layer.shadowRadius = 10
             actionBar.layer.shadowOffset = CGSize(width: 0, height: 3)
         }
         #else
-        actionBar.backgroundColor = UIColor.secondarySystemBackground.withAlphaComponent(0.97)
-        actionBar.layer.borderColor = UIColor.separator.cgColor
+        actionBar.backgroundColor = UIColor.white.withAlphaComponent(0.92)
+        actionBar.layer.borderColor = UIColor.black.withAlphaComponent(0.08).cgColor
         actionBar.layer.borderWidth = 0.5
         actionBar.layer.shadowColor = UIColor.black.cgColor
-        actionBar.layer.shadowOpacity = 0.2
-        actionBar.layer.shadowRadius = 8
+        actionBar.layer.shadowOpacity = 0.18
+        actionBar.layer.shadowRadius = 10
         actionBar.layer.shadowOffset = CGSize(width: 0, height: 3)
         #endif
         actionBar.isHidden = true
 
-        let copyBtn = makeBarButton(title: "コピー", color: .systemGreen, bg: UIColor.systemGreen.withAlphaComponent(0.14), action: #selector(tapCopy))
-        let invertBtn = makeBarButton(title: "白⇄黒", color: .label, bg: .tertiarySystemFill, action: #selector(tapFlipInk))
-        let shrinkBtn = makeBarButton(title: "−", color: .label, bg: .tertiarySystemFill, action: #selector(tapShrink))
-        let growBtn = makeBarButton(title: "＋", color: .label, bg: .tertiarySystemFill, action: #selector(tapGrow))
-        let deleteBtn = makeBarButton(title: "削除", color: .systemRed, bg: UIColor.systemRed.withAlphaComponent(0.12), action: #selector(tapDelete))
-        let cancelBtn = makeBarButton(title: "取消", color: .label, bg: .tertiarySystemFill, action: #selector(tapCancel))
-        let doneBtn = makeBarButton(title: "確定", color: .white, bg: .systemBlue, action: #selector(tapCommit))
+        let items: [UIButton] = [
+            makeMenuItem(title: "コピー", action: #selector(tapCopy)),
+            makeMenuItem(title: "白⇄黒", action: #selector(tapFlipInk)),
+            makeMenuItem(title: "−", action: #selector(tapShrink)),
+            makeMenuItem(title: "＋", action: #selector(tapGrow)),
+            makeMenuItem(title: "削除", textColor: .systemRed, action: #selector(tapDelete)),
+            makeMenuItem(title: "取消", action: #selector(tapCancel)),
+            makeMenuItem(title: "確定", textColor: .systemBlue, weight: .semibold, action: #selector(tapCommit))
+        ]
+        var arranged: [UIView] = []
+        for (i, item) in items.enumerated() {
+            if i > 0 { arranged.append(makeMenuDivider()) }
+            arranged.append(item)
+        }
 
-        let stack = UIStackView(arrangedSubviews: [copyBtn, invertBtn, shrinkBtn, growBtn, deleteBtn, cancelBtn, doneBtn])
+        let stack = UIStackView(arrangedSubviews: arranged)
         stack.axis = .horizontal
-        stack.spacing = 5
+        stack.spacing = 2
         stack.alignment = .center
         stack.translatesAutoresizingMaskIntoConstraints = false
         actionBar.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: actionBar.leadingAnchor, constant: 7),
-            stack.trailingAnchor.constraint(equalTo: actionBar.trailingAnchor, constant: -7),
-            stack.topAnchor.constraint(equalTo: actionBar.topAnchor, constant: 6),
-            stack.bottomAnchor.constraint(equalTo: actionBar.bottomAnchor, constant: -6)
+            stack.leadingAnchor.constraint(equalTo: actionBar.leadingAnchor, constant: 10),
+            stack.trailingAnchor.constraint(equalTo: actionBar.trailingAnchor, constant: -10),
+            stack.topAnchor.constraint(equalTo: actionBar.topAnchor, constant: 5),
+            stack.bottomAnchor.constraint(equalTo: actionBar.bottomAnchor, constant: -5)
         ])
         addSubview(actionBar)
     }
 
-    private func makeBarButton(title: String, color: UIColor, bg: UIColor, action: Selector) -> UIButton {
+    /// Notability 風メニューの項目：背景なしの文字だけのボタン。
+    private func makeMenuItem(
+        title: String,
+        textColor: UIColor = .darkText,
+        weight: UIFont.Weight = .medium,
+        action: Selector
+    ) -> UIButton {
         let btn = UIButton(type: .system)
         btn.setTitle(title, for: .normal)
-        btn.setTitleColor(color, for: .normal)
-        btn.titleLabel?.font = .systemFont(ofSize: 12, weight: .bold)
-        btn.backgroundColor = bg
-        btn.layer.cornerRadius = 8
-        btn.contentEdgeInsets = UIEdgeInsets(top: 6, left: 8, bottom: 6, right: 8)
+        btn.setTitleColor(textColor, for: .normal)
+        btn.titleLabel?.font = .systemFont(ofSize: 15, weight: weight)
+        btn.backgroundColor = .clear
+        btn.contentEdgeInsets = UIEdgeInsets(top: 8, left: 10, bottom: 8, right: 10)
         btn.addTarget(self, action: action, for: .touchUpInside)
         return btn
+    }
+
+    /// 項目の間の細い縦の区切り線。
+    private func makeMenuDivider() -> UIView {
+        let v = UIView()
+        v.backgroundColor = UIColor.separator
+        v.translatesAutoresizingMaskIntoConstraints = false
+        v.widthAnchor.constraint(equalToConstant: 1).isActive = true
+        v.heightAnchor.constraint(equalToConstant: 20).isActive = true
+        return v
     }
 
     override func layoutSubviews() {
