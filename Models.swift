@@ -1516,6 +1516,22 @@ final class NoteStore: ObservableObject {
         saveIndexNow()
     }
 
+    /// 課題を完了にする（すでに完了なら何もしない）。「元へ貼付」の貼付成功時に使う。
+    /// 完了状態が変わった場合のみ true を返す。
+    @discardableResult
+    func markAssignmentDone(_ itemID: UUID, for id: UUID) -> Bool {
+        guard let nIdx = notes.firstIndex(where: { $0.id == id }),
+              var items = notes[nIdx].pdfAssignmentItems,
+              let iIdx = items.firstIndex(where: { $0.id == itemID }),
+              !items[iIdx].isDone else { return false }
+        items[iIdx].isDone = true
+        notes[nIdx].pdfAssignmentItems = items
+        notes[nIdx].updatedAt = Date()
+        dirtyIndex = true
+        saveIndexNow()
+        return true
+    }
+
     func addAssignmentItem(_ item: AssignmentItem, for id: UUID) {
         guard let nIdx = notes.firstIndex(where: { $0.id == id }) else { return }
         var items = notes[nIdx].pdfAssignmentItems ?? []

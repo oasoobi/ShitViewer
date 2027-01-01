@@ -310,6 +310,10 @@ struct ContentView: View {
     @State private var showAssignmentSheet = false
     @State private var activeAssignmentID: UUID? = nil
     @State private var pendingAutoAssignment: (item: AssignmentItem, parentNoteID: UUID)? = nil
+    /// 待機タイムアウトの識別用トークン（古いタイムアウトが新しい待機を誤って解除しないようにする）。
+    @State private var pendingAutoAssignmentToken: Int = 0
+    /// 同じ課題への待機の再試行回数（上限を超えたらエラーにして待機しない）。
+    @State private var pendingAutoAssignmentAttempts: Int = 0
     @State private var textbookSyncToken: Int = 0
     @State private var activeBinderID: UUID? = nil
     @State private var presentedBinderManager: BinderManagerTarget? = nil
@@ -321,6 +325,8 @@ struct ContentView: View {
     @State private var isTransformMode = false
     @State private var pasteRequestToken = 0
     @State private var pendingPasteAfterSwitch = false
+    /// 「元へ貼付」でコピーしたルーズリーフの貼付が確定したら完了にする課題（貼付の確定時に消費する）。
+    @State private var pendingPasteCompletion: (itemID: UUID, parentNoteID: UUID)? = nil
     @State private var hasStrokeClipboard = StrokeClipboard.shared.hasContent
     @State private var isAnswerExpanded = false
     @State private var workspaceSize: CGSize = .zero
@@ -532,7 +538,7 @@ struct ContentView: View {
             guard !isStandaloneWebOnly && !showLibrary else { return }
             store.updateSourceURL(newValue, for: store.selectedNoteID)
             if let pending = pendingAutoAssignment, webModel.hasTextbookParams {
-                pendingAutoAssignment = nil
+                clearPendingAutoAssignment()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) {
                     self.syncTextbookForAssignmentItem(pending.item, parentNoteID: pending.parentNoteID)
                 }
@@ -1498,9 +1504,21 @@ struct ContentView: View {
                         },
                         onExitTransform: {
                             isTransformMode = false
+                            // 貼付せずに変形モードを抜けたら、完了待ちも破棄する（後の無関係な貼付で完了にしない）。
+                            pendingPasteCompletion = nil
                         },
                         onClipboardUpdated: {
                             hasStrokeClipboard = StrokeClipboard.shared.hasContent
+                        },
+                        onPasteCommitted: {
+                            if let pending = pendingPasteCompletion {
+                                pendingPasteCompletion = nil
+                                let label = store.notes.first(where: { $0.id == pending.parentNoteID })?
+                                    .pdfAssignmentItems?.first(where: { $0.id == pending.itemID })?.label
+                                if store.markAssignmentDone(pending.itemID, for: pending.parentNoteID) {
+                                    showToast("貼付しました。「\(label ?? "課題")」を完了にしました")
+                                }
+                            }
                         },
                         onCanonicalWidthEstablished: { width in
                             store.setPDFCanonicalWidth(width, for: note.id)
@@ -2443,6 +2461,42 @@ struct ContentView: View {
         return true
     }
 
+    // MARK: 未完了の課題からの教材連携待機（タイムアウト・再試行上限付き）
+
+    /// 教材が開かれるのを待つ待機を開始する。教材が開かれないまま無限に待たないよう、
+    /// 20秒でタイムアウトしてエラーを出し、同じ課題への再試行は最大2回までにする。
+    /// 待機を開始できた場合は true、再試行上限を超えて待機しなかった場合は false を返す。
+    private func setPendingAutoAssignment(_ item: AssignmentItem, parentNoteID: UUID) -> Bool {
+        if pendingAutoAssignment?.item.id != item.id {
+            pendingAutoAssignmentAttempts = 0
+        }
+        pendingAutoAssignmentAttempts += 1
+        guard pendingAutoAssignmentAttempts <= 2 else {
+            pendingAutoAssignment = nil
+            pendingAutoAssignmentAttempts = 0
+            showToast("教材を開けませんでした。右画面で教材を開いてからもう一度お試しください")
+            return false
+        }
+        pendingAutoAssignment = (item: item, parentNoteID: parentNoteID)
+        pendingAutoAssignmentToken &+= 1
+        let token = pendingAutoAssignmentToken
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) {
+            guard self.pendingAutoAssignmentToken == token,
+                  self.pendingAutoAssignment?.item.id == item.id else { return }
+            self.pendingAutoAssignment = nil
+            self.pendingAutoAssignmentAttempts = 0
+            self.webModel.stopLoading()
+            self.showToast("教材を開けませんでした。右画面で教材を開いてからもう一度お試しください")
+        }
+        return true
+    }
+
+    /// 待機を解除し、再試行回数もリセットする（教材が開けた・別操作に移ったとき用）。
+    private func clearPendingAutoAssignment() {
+        pendingAutoAssignment = nil
+        pendingAutoAssignmentAttempts = 0
+    }
+
     private func syncTextbookForAssignmentItem(_ item: AssignmentItem, parentNoteID: UUID) {
         textbookSyncToken &+= 1
         let syncToken = textbookSyncToken
@@ -2474,9 +2528,9 @@ struct ContentView: View {
             }
         }
 
-        // まだ教材を開いていない場合は検索エラーを出さず待機する
+        // まだ教材を開いていない場合は検索エラーを出さず待機する（タイムアウト付き）
         guard webModel.hasTextbookParams else {
-            pendingAutoAssignment = (item: item, parentNoteID: parentNoteID)
+            _ = setPendingAutoAssignment(item, parentNoteID: parentNoteID)
             return
         }
 
@@ -2485,7 +2539,7 @@ struct ContentView: View {
             guard self.textbookSyncToken == syncToken else { return }
             if hits.isEmpty {
                 if let err = errMsg, err.contains("教材ID") {
-                    self.pendingAutoAssignment = (item: item, parentNoteID: parentNoteID)
+                    _ = self.setPendingAutoAssignment(item, parentNoteID: parentNoteID)
                     return
                 }
                 self.showToast("「\(item.label)」が見つかりませんでした")
@@ -2542,7 +2596,7 @@ struct ContentView: View {
         }
 
         if let savedURL = item.linkedSlideURL, !savedURL.isEmpty {
-            pendingAutoAssignment = nil
+            clearPendingAutoAssignment()
             webModel.openLinkedTextbook(
                 pageNum: item.linkedTextbookPage,
                 slideURL: savedURL,
@@ -2554,8 +2608,9 @@ struct ContentView: View {
         }
 
         // 未完了の課題から開いた直後など、まだ教材が開かれていない場合はエラートーストを出さずに連携待機する
+        // （待機は20秒でタイムアウトし、再試行は最大2回まで。教材が開けなければエラーを出す）
         if !webModel.hasTextbookParams {
-            pendingAutoAssignment = (item: item, parentNoteID: parentNoteID)
+            guard setPendingAutoAssignment(item, parentNoteID: parentNoteID) else { return }
             if let src = parentNote.sourceURL,
                !src.isEmpty,
                let comps = URLComponents(string: src),
@@ -2570,12 +2625,13 @@ struct ContentView: View {
             return
         }
 
-        pendingAutoAssignment = nil
+        clearPendingAutoAssignment()
         webModel.searchProblemNumber(item.searchQuery) { hits, errMsg in
             if hits.isEmpty {
                 if let err = errMsg, err.contains("教材ID") {
-                    self.pendingAutoAssignment = (item: item, parentNoteID: parentNoteID)
-                    self.showToast("教材を選ぶと「\(item.label)」を自動で開きます")
+                    if self.setPendingAutoAssignment(item, parentNoteID: parentNoteID) {
+                        self.showToast("教材を選ぶと「\(item.label)」を自動で開きます")
+                    }
                     return
                 }
                 let fallback = errMsg ?? "「\(item.label)」が見つかりませんでした（右画面の教材をご確認ください）"
@@ -2670,6 +2726,17 @@ struct ContentView: View {
         }
         hasStrokeClipboard = true
         pendingPasteAfterSwitch = true
+        // 貼付が確定したら、このルーズリーフに紐づく課題を完了にする。
+        // コピーに失敗した場合はここに来ないので、完了にもならない。
+        let linkedItemID = note.assignmentItemID
+            ?? activeAssignmentID
+            ?? store.linkedAssignment(for: note.id)?.item.id
+        if let itemID = linkedItemID,
+           store.notes.first(where: { $0.id == returnID })?.pdfAssignmentItems?.contains(where: { $0.id == itemID }) == true {
+            pendingPasteCompletion = (itemID: itemID, parentNoteID: returnID)
+        } else {
+            pendingPasteCompletion = nil
+        }
         store.select(returnID)
         showToast("貼る範囲をドラッグして離してください")
     }

@@ -1028,9 +1028,13 @@ final class StrokeTransformOverlayView: UIView {
     var onCommitDrawing: ((PKDrawing) -> Void)?
     var onExitRequest: (() -> Void)?
     var onClipboardUpdated: (() -> Void)?
+    /// クリップボードからの貼付が確定したときに呼ばれる（範囲選択の移動・拡大縮小の確定では呼ばれない）。
+    var onPasteCommitted: (() -> Void)?
 
     private var phase: Phase = .idle
     private var isPlacingPaste: Bool = false
+    /// 現在の選択がクリップボードからの貼付配置かどうか（確定時に onPasteCommitted を呼ぶ判定用）。
+    private var didPasteFromClipboard: Bool = false
     private var activeHandle: DragHandle = .none
     private var dragStartPoint: CGPoint = .zero
     private var dragStartRect: CGRect = .zero
@@ -1225,6 +1229,7 @@ final class StrokeTransformOverlayView: UIView {
     func resetToIdle(message: String? = nil) {
         phase = .idle
         isPlacingPaste = false
+        didPasteFromClipboard = false
         activeHandle = .none
         isPinching = false
         originalDrawing = nil
@@ -1576,6 +1581,7 @@ final class StrokeTransformOverlayView: UIView {
 
     private func commitSelection() {
         guard let cv = canvasView else { return }
+        let wasPaste = didPasteFromClipboard
         let b = originalBounds
         let d = currentBaseRect
         let sx = d.width / max(b.width, 0.001)
@@ -1600,6 +1606,9 @@ final class StrokeTransformOverlayView: UIView {
             onChange: onCommitDrawing
         )
         resetToIdle()
+        if wasPaste {
+            onPasteCommitted?()
+        }
     }
 
     @objc private func handlePinch(_ gr: UIPinchGestureRecognizer) {
@@ -1659,6 +1668,7 @@ final class StrokeTransformOverlayView: UIView {
             resetToIdle()
             return
         }
+        didPasteFromClipboard = true
 
         // 白背景（PDF・ライトモード）に白インクを貼ると消えてしまうため自動で黒インクへ変換
         if cv.traitCollection.userInterfaceStyle == .light {
@@ -1851,6 +1861,8 @@ struct NoteCanvasRepresentable: UIViewRepresentable {
     let onDrawingChange: (PKDrawing) -> Void
     let onExitTransform: () -> Void
     let onClipboardUpdated: () -> Void
+    /// クリップボードからの貼付が確定したときに呼ばれる。未設定の場合は何もしない。
+    var onPasteCommitted: (() -> Void)? = nil
     let onCanonicalWidthEstablished: (CGFloat) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -1881,6 +1893,9 @@ struct NoteCanvasRepresentable: UIViewRepresentable {
         host.canvasHeight = canvasHeight
         host.transformOverlay.onCommitDrawing = { [weak coordinator = context.coordinator] d in
             coordinator?.parent.onDrawingChange(d)
+        }
+        host.transformOverlay.onPasteCommitted = { [weak coordinator = context.coordinator] in
+            coordinator?.parent.onPasteCommitted?()
         }
         host.transformOverlay.onExitRequest = { [weak coordinator = context.coordinator] in
             coordinator?.parent.onExitTransform()
@@ -1971,6 +1986,9 @@ struct NoteCanvasRepresentable: UIViewRepresentable {
         #endif
         host.transformOverlay.onCommitDrawing = { [weak coordinator = context.coordinator] d in
             coordinator?.parent.onDrawingChange(d)
+        }
+        host.transformOverlay.onPasteCommitted = { [weak coordinator = context.coordinator] in
+            coordinator?.parent.onPasteCommitted?()
         }
         host.transformOverlay.onExitRequest = { [weak coordinator = context.coordinator] in
             coordinator?.parent.onExitTransform()

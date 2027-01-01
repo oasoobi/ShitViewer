@@ -2355,6 +2355,15 @@ final class WebViewModel: ObservableObject {
             if isBookshelfURL(trimmed) {
                 scheduleBookshelfRefresh()
             }
+            // 記録上の URL と実際の WebView の URL がずれていると、読み込みが走らず
+            // 課題ジャンプの待機だけが残ってしまうため、教材 URL なら明示的に読み込み直す。
+            if let comps = URLComponents(string: trimmed),
+               let items = comps.queryItems,
+               !(items.first(where: { $0.name == "sub" })?.value ?? "").isEmpty,
+               !(items.first(where: { $0.name == "id" })?.value ?? "").isEmpty,
+               webView?.url?.absoluteString != trimmed {
+                webView?.load(URLRequest(url: url))
+            }
             return
         }
         webView?.load(URLRequest(url: url))
