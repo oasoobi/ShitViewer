@@ -244,6 +244,7 @@ struct ContentView: View {
     }
 
     @State private var showLibrary = true
+    @State private var isStandaloneWebOnly = false
     @State private var showNoteList = false
     @State private var showSettings = false
     @State private var showClearConfirm = false
@@ -364,6 +365,7 @@ struct ContentView: View {
                     store: store,
                     effectiveIsDark: effectiveIsDark,
                     onOpenNote: { id in
+                        isStandaloneWebOnly = false
                         store.select(id)
                         activeAssignmentID = store.notes.first(where: { $0.id == id })?.assignmentItemID
                         if mode != .split {
@@ -377,6 +379,7 @@ struct ContentView: View {
                         }
                     },
                     onOpenAssignment: { noteID, item in
+                        isStandaloneWebOnly = false
                         if mode != .split {
                             modeRaw = WorkspaceMode.split.rawValue
                         }
@@ -389,9 +392,11 @@ struct ContentView: View {
                         }
                     },
                     onOpenWebOnly: {
+                        isStandaloneWebOnly = true
                         modeRaw = WorkspaceMode.overlay.rawValue
                         isOverlayWriting = false
                         toolPicker.yieldForWebInput()
+                        webModel.goHome()
                         withAnimation(.easeInOut(duration: 0.2)) {
                             showLibrary = false
                         }
@@ -437,6 +442,7 @@ struct ContentView: View {
             }
         }
         .onChange(of: webModel.currentURLString) { newValue in
+            guard !isStandaloneWebOnly && !showLibrary else { return }
             store.updateSourceURL(newValue, for: store.selectedNoteID)
         }
         .sheet(isPresented: $showNoteList) {
@@ -593,10 +599,13 @@ struct ContentView: View {
         HStack(spacing: 8) {
             // ⓪ ライブラリへ戻る（固定左端 44pt カプセル）
             Button {
-                store.flush()
-                if let id = store.selectedNoteID {
-                    store.invalidateThumbnail(for: id)
+                if !isStandaloneWebOnly {
+                    store.flush()
+                    if let id = store.selectedNoteID {
+                        store.invalidateThumbnail(for: id)
+                    }
                 }
+                isStandaloneWebOnly = false
                 withAnimation(.easeInOut(duration: 0.2)) {
                     showLibrary = true
                 }
@@ -620,28 +629,43 @@ struct ContentView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 SVPGlassContainer(spacing: 12) {
                     HStack(spacing: 12) {
-                        modeSwitcher
-                        webNavigationButtons
-                        noteSwitcher
-                        contextualControls
-                        // ⑤ 戻る・やり直す・ツールパレット（Keynote 同等 44pt カプセル）
-                        HStack(spacing: 2) {
-                            iconButton(systemImage: "arrow.uturn.backward", label: "元に戻す") {
-                                activeController.undo()
+                        if isStandaloneWebOnly {
+                            HStack(spacing: 5) {
+                                Image(systemName: "book.closed.fill")
+                                    .font(.caption.weight(.bold))
+                                Text("教材")
+                                    .font(.subheadline.weight(.semibold))
                             }
-                            iconButton(systemImage: "arrow.uturn.forward", label: "やり直す") {
-                                activeController.redo()
+                            .foregroundColor(.accentColor)
+                            .padding(.horizontal, 12)
+                            .frame(height: 44)
+                            .svpGlassCapsule()
+
+                            webNavigationButtons
+                        } else {
+                            modeSwitcher
+                            webNavigationButtons
+                            noteSwitcher
+                            contextualControls
+                            // ⑤ 戻る・やり直す・ツールパレット（Keynote 同等 44pt カプセル）
+                            HStack(spacing: 2) {
+                                iconButton(systemImage: "arrow.uturn.backward", label: "元に戻す") {
+                                    activeController.undo()
+                                }
+                                iconButton(systemImage: "arrow.uturn.forward", label: "やり直す") {
+                                    activeController.redo()
+                                }
+                                iconButton(
+                                    systemImage: toolPicker.isVisible ? "pencil.tip" : "pencil.tip.crop.circle",
+                                    label: toolPicker.isVisible ? "ツールピッカーを隠す" : "ツールピッカーを表示"
+                                ) {
+                                    toolPicker.toggleVisibility()
+                                }
                             }
-                            iconButton(
-                                systemImage: toolPicker.isVisible ? "pencil.tip" : "pencil.tip.crop.circle",
-                                label: toolPicker.isVisible ? "ツールピッカーを隠す" : "ツールピッカーを表示"
-                            ) {
-                                toolPicker.toggleVisibility()
-                            }
+                            .padding(.horizontal, 6)
+                            .frame(height: 44)
+                            .svpGlassCapsule()
                         }
-                        .padding(.horizontal, 6)
-                        .frame(height: 44)
-                        .svpGlassCapsule()
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
