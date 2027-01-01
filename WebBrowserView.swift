@@ -1146,11 +1146,12 @@ enum WebScripts {
     static let scrapeBookshelfJS = """
     (function() {
         var filterWrap = document.getElementById('filter_sub');
-        if (!filterWrap) {
+        var cards = document.querySelectorAll('.book_textbook');
+        if (!filterWrap && (!cards || cards.length === 0)) {
             return JSON.stringify({ isBookshelf: false });
         }
         var filters = [];
-        var fBtns = filterWrap.querySelectorAll('button.menu_style');
+        var fBtns = filterWrap ? filterWrap.querySelectorAll('button.menu_style') : [];
         for (var i = 0; i < fBtns.length; i++) {
             var txt = (fBtns[i].textContent || '').replace(/\\s+/g, '').trim();
             if (!txt) continue;
@@ -1161,13 +1162,12 @@ enum WebScripts {
             });
         }
         var books = [];
-        var cards = document.querySelectorAll('.book_textbook');
         for (var j = 0; j < cards.length; j++) {
             var card = cards[j];
             var titleEl = card.querySelector('.book_foot .tag_1') || card.querySelector('.book_foot');
             var title = titleEl ? (titleEl.textContent || '').replace(/\\s+/g, ' ').trim() : '';
             var imgEl = card.querySelector('.book_img img') || card.querySelector('img');
-            var imgURL = imgEl ? (imgEl.currentSrc || imgEl.src || '') : '';
+            var imgURL = imgEl ? (imgEl.currentSrc || imgEl.src || imgEl.getAttribute('data-src') || '') : '';
             if (!title && !imgURL) continue;
             books.push({
                 id: j,
@@ -1538,6 +1538,7 @@ final class WebViewModel: ObservableObject {
     @Published var bookshelfCoverImages: [String: UIImage] = [:]
     @Published var bookshelfHasSort = false
     @Published var bookshelfHasAddShelf = false
+    private var bookshelfRefreshGeneration: Int = 0
     @Published var activeSlideTab: String? = nil
     @Published var availableSlideTabs: Set<String> = []
     @Published var nativeAnswerImage: UIImage? = nil
@@ -1947,14 +1948,17 @@ final class WebViewModel: ObservableObject {
 
     func goBack() {
         currentView?.goBack()
+        scheduleBookshelfRefresh()
     }
 
     func goForward() {
         currentView?.goForward()
+        scheduleBookshelfRefresh()
     }
 
     func reload() {
         currentView?.reload()
+        scheduleBookshelfRefresh()
     }
 
     func stopLoading() {
@@ -1974,54 +1978,105 @@ final class WebViewModel: ObservableObject {
     func goHome() {
         showWebBookshelfFallback = false
         openHome()
+        scheduleBookshelfRefresh()
     }
 
     // MARK: ネイティブ本棚連携（認証済み DOM をそのまま SwiftUI 化）
 
-    func refreshBookshelf() {
-        guard let view = currentView else { return }
+    func scheduleBookshelfRefresh(allowClearIfEmpty: Bool = false) {
+        bookshelfRefreshGeneration += 1
+        let gen = bookshelfRefreshGeneration
+        let delays: [TimeInterval] = [0.0, 0.25, 0.65, 1.25, 2.2]
+        for (idx, delay) in delays.enumerated() {
+            let isFinal = (idx == delays.count - 1)
+            let work: () -> Void = { [weak self] in
+                guard let self = self, self.bookshelfRefreshGeneration == gen else { return }
+                if self.isSlideViewer || self.isBookViewer { return }
+                self.refreshBookshelf(allowClearIfEmpty: allowClearIfEmpty && isFinal) { [weak self] foundBooks in
+                    guard let self = self, self.bookshelfRefreshGeneration == gen else { return }
+                    if foundBooks {
+                        // 教材一覧が取得できたら以降の再試行を停止（不要な再評価を防止）
+                        self.bookshelfRefreshGeneration += 1
+                    }
+                }
+            }
+            if delay == 0 {
+                work()
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+            }
+        }
+    }
+
+    func refreshBookshelf(allowClearIfEmpty: Bool = false, completion: ((Bool) -> Void)? = nil) {
+        guard let view = currentView else {
+            completion?(false)
+            return
+        }
         view.evaluateJavaScript(WebScripts.scrapeBookshelfJS) { [weak self] result, _ in
             guard let self = self, let jsonStr = result as? String,
                   let data = jsonStr.data(using: .utf8),
                   let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+                DispatchQueue.main.async { completion?(false) }
                 return
             }
             let isShelf = obj["isBookshelf"] as? Bool ?? false
             DispatchQueue.main.async {
-                if self.isBookshelfPage != isShelf {
-                    self.isBookshelfPage = isShelf
-                    if !isShelf {
-                        self.showWebBookshelfFallback = false
+                if !isShelf {
+                    // 遷移途中のフレームや bfcache 復帰直後で一瞬 false になっても即座に一覧を消さない
+                    if allowClearIfEmpty {
+                        if self.isBookshelfPage {
+                            self.isBookshelfPage = false
+                            self.showWebBookshelfFallback = false
+                        }
+                        if !self.bookshelfBooks.isEmpty {
+                            self.bookshelfBooks = []
+                        }
                     }
-                }
-                guard isShelf else {
-                    if !self.bookshelfBooks.isEmpty { self.bookshelfBooks = [] }
+                    completion?(false)
                     return
                 }
+                if !self.isBookshelfPage {
+                    self.isBookshelfPage = true
+                }
                 let rawFilters = obj["filters"] as? [[String: Any]] ?? []
-                self.bookshelfFilters = rawFilters.compactMap { dict in
+                let parsedFilters: [BookshelfFilterItem] = rawFilters.compactMap { dict in
                     guard let id = dict["id"] as? Int, let title = dict["title"] as? String else { return nil }
                     return BookshelfFilterItem(id: id, title: title, isSelected: dict["isSelected"] as? Bool ?? false)
+                }
+                if !parsedFilters.isEmpty && self.bookshelfFilters != parsedFilters {
+                    self.bookshelfFilters = parsedFilters
                 }
                 let rawBooks = obj["books"] as? [[String: Any]] ?? []
                 let parsedBooks: [BookshelfBookItem] = rawBooks.compactMap { dict in
                     guard let id = dict["id"] as? Int, let title = dict["title"] as? String else { return nil }
                     return BookshelfBookItem(id: id, title: title, imageURL: dict["imageURL"] as? String ?? "")
                 }
-                self.bookshelfBooks = parsedBooks
+                if !parsedBooks.isEmpty || allowClearIfEmpty {
+                    if self.bookshelfBooks != parsedBooks {
+                        self.bookshelfBooks = parsedBooks
+                    }
+                }
                 let rawFooters = obj["footers"] as? [[String: Any]] ?? []
-                self.bookshelfFooterItems = rawFooters.compactMap { dict in
+                let parsedFooters: [BookshelfFooterItem] = rawFooters.compactMap { dict in
                     guard let id = dict["id"] as? Int, let title = dict["title"] as? String else { return nil }
                     return BookshelfFooterItem(id: id, title: title)
                 }
+                if !parsedFooters.isEmpty && self.bookshelfFooterItems != parsedFooters {
+                    self.bookshelfFooterItems = parsedFooters
+                }
                 self.bookshelfHasSort = obj["hasSort"] as? Bool ?? false
                 self.bookshelfHasAddShelf = obj["hasAddShelf"] as? Bool ?? false
-                self.fetchMissingBookshelfCovers(for: parsedBooks, from: view)
+                if !parsedBooks.isEmpty {
+                    self.fetchMissingBookshelfCovers(for: parsedBooks, from: view)
+                }
+                completion?(!parsedBooks.isEmpty)
             }
         }
     }
 
     private func fetchMissingBookshelfCovers(for books: [BookshelfBookItem], from view: WKWebView) {
+        let baseURL = view.url
         let missing = books.map(\.imageURL).filter { !$0.isEmpty && bookshelfCoverImages[$0] == nil }
         guard !missing.isEmpty else { return }
         view.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self] cookies in
@@ -2032,7 +2087,8 @@ final class WebViewModel: ObservableObject {
             }
             let session = URLSession(configuration: config)
             for urlStr in Set(missing) {
-                guard let url = URL(string: urlStr) else { continue }
+                let resolvedURL = URL(string: urlStr, relativeTo: baseURL)?.absoluteURL ?? URL(string: urlStr)
+                guard let url = resolvedURL else { continue }
                 session.dataTask(with: url) { data, _, _ in
                     guard let data = data, let img = UIImage(data: data) else { return }
                     DispatchQueue.main.async {
@@ -2066,12 +2122,7 @@ final class WebViewModel: ObservableObject {
         })()
         """
         currentView?.evaluateJavaScript(js) { [weak self] _, _ in
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                self?.refreshBookshelf()
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.70) {
-                self?.refreshBookshelf()
-            }
+            self?.scheduleBookshelfRefresh(allowClearIfEmpty: true)
         }
     }
 
@@ -2610,10 +2661,7 @@ struct StudyWebView: UIViewRepresentable {
                         model.showWebBookshelfFallback = false
                     }
                 } else {
-                    model.refreshBookshelf()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
-                        model.refreshBookshelf()
-                    }
+                    model.scheduleBookshelfRefresh()
                 }
                 if model.isSlideViewer != isSlide {
                     model.isSlideViewer = isSlide

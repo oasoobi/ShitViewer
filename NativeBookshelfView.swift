@@ -43,7 +43,7 @@ struct NativeBookshelfView: View {
             }
         }
         .onAppear {
-            webModel.refreshBookshelf()
+            webModel.scheduleBookshelfRefresh()
         }
     }
 
@@ -174,7 +174,7 @@ struct NativeBookshelfView: View {
                     .font(.headline)
                     .foregroundColor(.primary)
                 Button("再読み込み") {
-                    webModel.refreshBookshelf()
+                    webModel.scheduleBookshelfRefresh()
                 }
                 .font(.subheadline.weight(.semibold))
                 .svpGlassProminentButton(tint: accentBlue)
