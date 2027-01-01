@@ -1205,8 +1205,14 @@ final class StrokeTransformOverlayView: UIView {
                 effectView.bottomAnchor.constraint(equalTo: actionBar.bottomAnchor)
             ])
             actionBar.backgroundColor = .clear
-            actionBar.layer.borderWidth = 0
-            actionBar.layer.shadowOpacity = 0
+            // 白い紙の上ではガラスだけだとピルの輪郭が見えないので、
+            // 細い枠線と影でメニューとして読めるようにする。
+            actionBar.layer.borderColor = UIColor.black.withAlphaComponent(0.12).cgColor
+            actionBar.layer.borderWidth = 0.5
+            actionBar.layer.shadowColor = UIColor.black.cgColor
+            actionBar.layer.shadowOpacity = 0.25
+            actionBar.layer.shadowRadius = 12
+            actionBar.layer.shadowOffset = CGSize(width: 0, height: 4)
         } else {
             actionBar.backgroundColor = UIColor.white.withAlphaComponent(0.92)
             actionBar.layer.borderColor = UIColor.black.withAlphaComponent(0.08).cgColor
@@ -1261,7 +1267,7 @@ final class StrokeTransformOverlayView: UIView {
     private func makeMenuItem(
         title: String,
         textColor: UIColor = .darkText,
-        weight: UIFont.Weight = .medium,
+        weight: UIFont.Weight = .semibold,
         action: Selector
     ) -> UIButton {
         let btn = UIButton(type: .system)
@@ -1277,7 +1283,7 @@ final class StrokeTransformOverlayView: UIView {
     /// 項目の間の細い縦の区切り線。
     private func makeMenuDivider() -> UIView {
         let v = UIView()
-        v.backgroundColor = UIColor.separator
+        v.backgroundColor = UIColor.black.withAlphaComponent(0.18)
         v.translatesAutoresizingMaskIntoConstraints = false
         v.widthAnchor.constraint(equalToConstant: 1).isActive = true
         v.heightAnchor.constraint(equalToConstant: 20).isActive = true
