@@ -683,7 +683,7 @@ struct ContentView: View {
                     .foregroundColor(.white)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
-                    .background(Color.black.opacity(0.82), in: Capsule())
+                    .svpGlassCapsule()
                     .padding(.bottom, 76)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
