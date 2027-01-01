@@ -761,7 +761,7 @@ struct LibraryView: View {
 
     private func sidebarView(isCompactOverlay: Bool) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            // 上端トグルボタン
+            // 上端トグルボタン（iOS 26 ネイティブ Liquid Glass）
             HStack {
                 Spacer()
                 Button {
@@ -772,12 +772,8 @@ struct LibraryView: View {
                     Image(systemName: "sidebar.left")
                         .font(.body.weight(.medium))
                         .foregroundColor(.primary)
-                        .frame(width: 38, height: 38)
-                        .background(
-                            effectiveIsDark ? Color.white.opacity(0.08) : Color.white,
-                            in: Circle()
-                        )
-                        .shadow(color: .black.opacity(effectiveIsDark ? 0.25 : 0.08), radius: 4, x: 0, y: 1)
+                        .frame(width: 40, height: 40)
+                        .svpGlassCircle(interactive: true)
                 }
                 .buttonStyle(SVPTapButtonStyle())
                 .accessibilityLabel("サイドバーを閉じる")
@@ -786,65 +782,64 @@ struct LibraryView: View {
             .padding(.trailing, 14)
             .padding(.bottom, 10)
 
-            ForEach(LibrarySidebarTab.allCases) { tab in
-                let isSelected = (activeTab == tab && currentFolderID == nil)
-                let badgeCount: Int? = {
-                    switch tab {
-                    case .assignments: return undoneEntries.isEmpty ? nil : undoneEntries.count
-                    case .favorites: return favoriteCount > 0 ? favoriteCount : nil
-                    case .looseLeaf: return looseLeafCountAll > 0 ? looseLeafCountAll : nil
-                    default: return nil
-                    }
-                }()
-                Button {
-                    withAnimation(.easeOut(duration: 0.16)) {
-                        activeTab = tab
-                        currentFolderID = nil
-                        if isCompactOverlay {
-                            isSidebarVisible = false
+            SVPGlassContainer(spacing: 4) {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(LibrarySidebarTab.allCases) { tab in
+                        let isSelected = (activeTab == tab && currentFolderID == nil)
+                        let badgeCount: Int? = {
+                            switch tab {
+                            case .assignments: return undoneEntries.isEmpty ? nil : undoneEntries.count
+                            case .favorites: return favoriteCount > 0 ? favoriteCount : nil
+                            case .looseLeaf: return looseLeafCountAll > 0 ? looseLeafCountAll : nil
+                            default: return nil
+                            }
+                        }()
+                        Button {
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                activeTab = tab
+                                currentFolderID = nil
+                                if isCompactOverlay {
+                                    isSidebarVisible = false
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: tab.symbolName)
+                                    .font(.body.weight(.medium))
+                                    .foregroundColor(
+                                        isSelected
+                                            ? (tab == .documents ? goodNotesBlue : .accentColor)
+                                            : (tab == .assignments && !undoneEntries.isEmpty ? .orange : .primary.opacity(0.85))
+                                    )
+                                    .frame(width: 24)
+                                Text(tab.title)
+                                    .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                                    .foregroundColor(.primary)
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                                if let badge = badgeCount {
+                                    Text("\(badge)")
+                                        .font(.caption2.weight(.bold))
+                                        .foregroundColor(tab == .assignments ? .white : .secondary)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(
+                                            tab == .assignments
+                                                ? Color.orange
+                                                : (effectiveIsDark ? Color.white.opacity(0.10) : Color.black.opacity(0.07)),
+                                            in: Capsule()
+                                        )
+                                }
+                            }
+                            .padding(.horizontal, 14)
+                            .frame(height: 44)
+                            .modifier(SVPSidebarItemGlassModifier(isSelected: isSelected, isDark: effectiveIsDark))
+                            .contentShape(Capsule())
                         }
+                        .buttonStyle(SVPTapButtonStyle())
+                        .padding(.horizontal, 12)
                     }
-                } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: tab.symbolName)
-                            .font(.body.weight(.medium))
-                            .foregroundColor(
-                                isSelected
-                                    ? (tab == .documents ? goodNotesBlue : .accentColor)
-                                    : (tab == .assignments && !undoneEntries.isEmpty ? .orange : .primary.opacity(0.85))
-                            )
-                            .frame(width: 24)
-                        Text(tab.title)
-                            .font(.subheadline.weight(isSelected ? .semibold : .medium))
-                            .foregroundColor(.primary)
-                            .lineLimit(1)
-                        Spacer(minLength: 4)
-                        if let badge = badgeCount {
-                            Text("\(badge)")
-                                .font(.caption2.weight(.bold))
-                                .foregroundColor(tab == .assignments ? .white : .secondary)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2)
-                                .background(
-                                    tab == .assignments
-                                        ? Color.orange
-                                        : (effectiveIsDark ? Color.white.opacity(0.10) : Color.black.opacity(0.07)),
-                                    in: Capsule()
-                                )
-                        }
-                    }
-                    .padding(.horizontal, 14)
-                    .frame(height: 44)
-                    .background(
-                        isSelected
-                            ? (effectiveIsDark ? Color.white.opacity(0.11) : Color.black.opacity(0.07))
-                            : Color.clear,
-                        in: Capsule()
-                    )
-                    .contentShape(Capsule())
                 }
-                .buttonStyle(SVPTapButtonStyle())
-                .padding(.horizontal, 12)
             }
 
             Spacer()
@@ -877,8 +872,13 @@ struct LibraryView: View {
             .padding(.bottom, 18)
         }
         .background(
-            (effectiveIsDark ? darkSidebarBg : lightSidebarBg)
-                .ignoresSafeArea()
+            Group {
+                if isCompactOverlay {
+                    Rectangle().fill(.regularMaterial).ignoresSafeArea()
+                } else {
+                    (effectiveIsDark ? darkSidebarBg : lightSidebarBg).ignoresSafeArea()
+                }
+            }
         )
         .overlay(alignment: .trailing) {
             Rectangle()
@@ -892,97 +892,100 @@ struct LibraryView: View {
 
     private func mainContentArea(isCompact: Bool, sidebarShowing: Bool) -> some View {
         VStack(spacing: 0) {
-            // 右上ユーティリティバー
-            HStack(spacing: 10) {
-                if !sidebarShowing {
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            isSidebarVisible = true
-                        }
-                    } label: {
-                        Image(systemName: "sidebar.left")
-                            .font(.body.weight(.medium))
-                            .foregroundColor(.primary)
-                            .frame(width: 38, height: 38)
-                            .background(
-                                effectiveIsDark ? Color.white.opacity(0.08) : Color(uiColor: .secondarySystemBackground),
-                                in: Circle()
-                            )
-                    }
-                    .buttonStyle(SVPTapButtonStyle())
-                    .accessibilityLabel("サイドバーを開く")
-                }
-
-                Spacer(minLength: 8)
-
-                if isSearchExpanded {
-                    HStack(spacing: 6) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.subheadline)
-                            .foregroundColor(.secondary)
-                        TextField("タイトル・PDF名で検索", text: $searchText)
-                            .font(.subheadline)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled(true)
-                            .frame(minWidth: 110, maxWidth: 230)
+            // 右上ユーティリティバー（iPadOS 26 ネイティブ GlassEffectContainer）
+            SVPGlassContainer(spacing: 10) {
+                HStack(spacing: 10) {
+                    if !sidebarShowing {
                         Button {
-                            searchText = ""
-                            withAnimation(.easeOut(duration: 0.16)) {
-                                isSearchExpanded = false
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                isSidebarVisible = true
                             }
                         } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.subheadline)
-                                .foregroundColor(.secondary)
+                            Image(systemName: "sidebar.left")
+                                .font(.body.weight(.medium))
+                                .foregroundColor(.primary)
+                                .frame(width: 40, height: 40)
+                                .svpGlassCircle(interactive: true)
                         }
                         .buttonStyle(SVPTapButtonStyle())
+                        .accessibilityLabel("サイドバーを開く")
                     }
-                    .padding(.horizontal, 12)
-                    .frame(height: 36)
-                    .background(
-                        effectiveIsDark ? Color.white.opacity(0.09) : Color(uiColor: .secondarySystemBackground),
-                        in: Capsule()
-                    )
-                    .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .trailing)))
-                } else {
-                    Button {
-                        withAnimation(.easeOut(duration: 0.16)) {
-                            isSearchExpanded = true
+
+                    Spacer(minLength: 8)
+
+                    if isSearchExpanded {
+                        HStack(spacing: 6) {
+                            Image(systemName: "magnifyingglass")
+                                .font(.subheadline)
+                                .foregroundColor(.secondary)
+                            TextField("タイトル・PDF名で検索", text: $searchText)
+                                .font(.subheadline)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled(true)
+                                .frame(minWidth: 110, maxWidth: 230)
+                            Button {
+                                searchText = ""
+                                withAnimation(.easeOut(duration: 0.16)) {
+                                    isSearchExpanded = false
+                                }
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.subheadline)
+                                    .foregroundColor(.secondary)
+                            }
+                            .buttonStyle(SVPTapButtonStyle())
                         }
-                    } label: {
-                        Image(systemName: "magnifyingglass")
-                            .font(.body.weight(.medium))
-                            .foregroundColor(.primary)
-                            .frame(width: 36, height: 36)
-                            .contentShape(Circle())
+                        .padding(.horizontal, 14)
+                        .frame(height: 40)
+                        .svpGlassCapsule(interactive: true)
+                        .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .trailing)))
                     }
-                    .buttonStyle(SVPTapButtonStyle())
-                    .accessibilityLabel("検索")
-                }
 
-                Button {
-                    onOpenWebOnly()
-                } label: {
-                    Image(systemName: "safari")
-                        .font(.body.weight(.medium))
-                        .foregroundColor(.primary)
-                        .frame(width: 36, height: 36)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(SVPTapButtonStyle())
-                .accessibilityLabel("教材だけ開く")
+                    HStack(spacing: 2) {
+                        if !isSearchExpanded {
+                            Button {
+                                withAnimation(.easeOut(duration: 0.16)) {
+                                    isSearchExpanded = true
+                                }
+                            } label: {
+                                Image(systemName: "magnifyingglass")
+                                    .font(.body.weight(.medium))
+                                    .foregroundColor(.primary)
+                                    .frame(width: 38, height: 38)
+                                    .contentShape(Circle())
+                            }
+                            .buttonStyle(SVPTapButtonStyle())
+                            .accessibilityLabel("検索")
+                        }
 
-                Button {
-                    onOpenSettings()
-                } label: {
-                    Image(systemName: "gearshape")
-                        .font(.body.weight(.medium))
-                        .foregroundColor(.primary)
-                        .frame(width: 36, height: 36)
-                        .contentShape(Circle())
+                        Button {
+                            onOpenWebOnly()
+                        } label: {
+                            Image(systemName: "safari")
+                                .font(.body.weight(.medium))
+                                .foregroundColor(.primary)
+                                .frame(width: 38, height: 38)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(SVPTapButtonStyle())
+                        .accessibilityLabel("教材だけ開く")
+
+                        Button {
+                            onOpenSettings()
+                        } label: {
+                            Image(systemName: "gearshape")
+                                .font(.body.weight(.medium))
+                                .foregroundColor(.primary)
+                                .frame(width: 38, height: 38)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(SVPTapButtonStyle())
+                        .accessibilityLabel("設定")
+                    }
+                    .padding(.horizontal, 4)
+                    .frame(height: 40)
+                    .svpGlassCapsule(interactive: true)
                 }
-                .buttonStyle(SVPTapButtonStyle())
-                .accessibilityLabel("設定")
             }
             .padding(.horizontal, isCompact ? 18 : 30)
             .padding(.top, 12)
@@ -1013,54 +1016,53 @@ struct LibraryView: View {
                         Spacer()
                     }
 
-                    // サブ操作行（左: 並び替え・フィルタ / 右: 青い + 新規 カプセル + グリッド/リスト切替）
+                    // サブ操作行（iOS 26 ネイティブ Liquid Glass コントロール群）
                     if activeTab != .assignments {
-                        HStack(spacing: 12) {
-                            Menu {
-                                ForEach(LibrarySortOrder.allCases) { order in
-                                    Button {
-                                        sortOrder = order
-                                    } label: {
-                                        if sortOrder == order {
-                                            Label(order.label, systemImage: "checkmark")
-                                        } else {
-                                            Label(order.label, systemImage: order.symbolName)
+                        SVPGlassContainer(spacing: 10) {
+                            HStack(spacing: 10) {
+                                Menu {
+                                    ForEach(LibrarySortOrder.allCases) { order in
+                                        Button {
+                                            sortOrder = order
+                                        } label: {
+                                            if sortOrder == order {
+                                                Label(order.label, systemImage: "checkmark")
+                                            } else {
+                                                Label(order.label, systemImage: order.symbolName)
+                                            }
                                         }
                                     }
-                                }
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Image(systemName: "line.3.horizontal.decrease")
-                                        .font(.subheadline.weight(.medium))
-                                    Text(sortOrder == .updated ? "すべて" : sortOrder.label)
-                                        .font(.subheadline.weight(.medium))
-                                }
-                                .foregroundColor(.primary)
-                                .padding(.vertical, 6)
-                                .contentShape(Rectangle())
-                            }
-
-                            Spacer()
-
-                            newActionMenu
-
-                            Rectangle()
-                                .fill(effectiveIsDark ? Color.white.opacity(0.14) : Color.black.opacity(0.12))
-                                .frame(width: 1, height: 22)
-
-                            Button {
-                                withAnimation(.easeOut(duration: 0.16)) {
-                                    isListMode.toggle()
-                                }
-                            } label: {
-                                Image(systemName: isListMode ? "square.grid.2x2" : "list.bullet")
-                                    .font(.body.weight(.medium))
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: "line.3.horizontal.decrease")
+                                            .font(.subheadline.weight(.medium))
+                                        Text(sortOrder == .updated ? "すべて" : sortOrder.label)
+                                            .font(.subheadline.weight(.medium))
+                                    }
                                     .foregroundColor(.primary)
-                                    .frame(width: 34, height: 34)
-                                    .contentShape(Rectangle())
+                                    .padding(.horizontal, 14)
+                                    .frame(height: 38)
+                                    .svpGlassCapsule(interactive: true)
+                                }
+
+                                Spacer()
+
+                                newActionMenu
+
+                                Button {
+                                    withAnimation(.easeOut(duration: 0.16)) {
+                                        isListMode.toggle()
+                                    }
+                                } label: {
+                                    Image(systemName: isListMode ? "square.grid.2x2" : "list.bullet")
+                                        .font(.body.weight(.medium))
+                                        .foregroundColor(.primary)
+                                        .frame(width: 38, height: 38)
+                                        .svpGlassCircle(interactive: true)
+                                }
+                                .buttonStyle(SVPTapButtonStyle())
+                                .accessibilityLabel(isListMode ? "グリッド表示に切替" : "リスト表示に切替")
                             }
-                            .buttonStyle(SVPTapButtonStyle())
-                            .accessibilityLabel(isListMode ? "グリッド表示に切替" : "リスト表示に切替")
                         }
                     }
 
@@ -1136,9 +1138,8 @@ struct LibraryView: View {
             }
             .foregroundColor(.white)
             .padding(.horizontal, 16)
-            .frame(height: 36)
-            .background(goodNotesBlue, in: Capsule())
-            .shadow(color: goodNotesBlue.opacity(0.28), radius: 5, x: 0, y: 2)
+            .frame(height: 38)
+            .svpGlassCapsule(tint: goodNotesBlue, interactive: true)
         }
         .buttonStyle(SVPTapButtonStyle())
     }
@@ -1182,12 +1183,8 @@ struct LibraryView: View {
                                 Text("続きから")
                                     .font(.caption.weight(.bold))
                             }
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 11)
-                            .frame(height: 28)
-                            .background(goodNotesBlue, in: Capsule())
                         }
-                        .buttonStyle(SVPTapButtonStyle())
+                        .svpGlassProminentButton(tint: goodNotesBlue)
                     }
                 }
 
@@ -1201,13 +1198,10 @@ struct LibraryView: View {
                 }
             }
             .padding(14)
-            .background(
-                effectiveIsDark ? Color.white.opacity(0.045) : Color(red: 0.96, green: 0.97, blue: 0.985),
-                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(effectiveIsDark ? Color.white.opacity(0.08) : Color.black.opacity(0.05), lineWidth: 0.75)
+            .svpGlassPill(
+                cornerRadius: 20,
+                interactive: false,
+                fallback: effectiveIsDark ? Color.white.opacity(0.045) : Color(red: 0.96, green: 0.97, blue: 0.985)
             )
         }
     }
@@ -1245,12 +1239,8 @@ struct LibraryView: View {
                             } label: {
                                 Label("最初の未完了から解く", systemImage: "play.fill")
                                     .font(.subheadline.weight(.bold))
-                                    .foregroundColor(.white)
-                                    .padding(.horizontal, 16)
-                                    .frame(height: 36)
-                                    .background(goodNotesBlue, in: Capsule())
                             }
-                            .buttonStyle(SVPTapButtonStyle())
+                            .svpGlassProminentButton(tint: goodNotesBlue)
                         }
                     }
 
@@ -1773,6 +1763,23 @@ struct LibraryView: View {
             let fmt = DateFormatter()
             fmt.dateFormat = cal.isDate(date, equalTo: Date(), toGranularity: .year) ? "M/d H:mm" : "yyyy/M/d"
             return fmt.string(from: date)
+        }
+    }
+}
+
+private struct SVPSidebarItemGlassModifier: ViewModifier {
+    let isSelected: Bool
+    let isDark: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if isSelected {
+            content.svpGlassCapsule(
+                interactive: true,
+                fallback: isDark ? Color.white.opacity(0.11) : Color.black.opacity(0.07)
+            )
+        } else {
+            content
         }
     }
 }

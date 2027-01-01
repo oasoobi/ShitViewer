@@ -1143,6 +1143,58 @@ enum WebScripts {
     })();
     """
 
+    static let scrapeBookshelfJS = """
+    (function() {
+        var filterWrap = document.getElementById('filter_sub');
+        if (!filterWrap) {
+            return JSON.stringify({ isBookshelf: false });
+        }
+        var filters = [];
+        var fBtns = filterWrap.querySelectorAll('button.menu_style');
+        for (var i = 0; i < fBtns.length; i++) {
+            var txt = (fBtns[i].textContent || '').replace(/\\s+/g, '').trim();
+            if (!txt) continue;
+            filters.push({
+                id: i,
+                title: txt,
+                isSelected: fBtns[i].classList.contains('select')
+            });
+        }
+        var books = [];
+        var cards = document.querySelectorAll('.book_textbook');
+        for (var j = 0; j < cards.length; j++) {
+            var card = cards[j];
+            var titleEl = card.querySelector('.book_foot .tag_1') || card.querySelector('.book_foot');
+            var title = titleEl ? (titleEl.textContent || '').replace(/\\s+/g, ' ').trim() : '';
+            var imgEl = card.querySelector('.book_img img') || card.querySelector('img');
+            var imgURL = imgEl ? (imgEl.currentSrc || imgEl.src || '') : '';
+            if (!title && !imgURL) continue;
+            books.push({
+                id: j,
+                title: title || '教材',
+                imageURL: imgURL
+            });
+        }
+        var footers = [];
+        var footBtns = document.querySelectorAll('#footer .footer_btn');
+        for (var k = 0; k < footBtns.length; k++) {
+            var ft = (footBtns[k].textContent || '').replace(/\\s+/g, '').trim();
+            if (!ft) continue;
+            footers.push({ id: k, title: ft });
+        }
+        var hasSort = !!document.getElementById('sort_btn');
+        var hasAddShelf = !!document.querySelector('.mb_add_icon');
+        return JSON.stringify({
+            isBookshelf: true,
+            filters: filters,
+            books: books,
+            footers: footers,
+            hasSort: hasSort,
+            hasAddShelf: hasAddShelf
+        });
+    })()
+    """
+
     static let domDiagnostics = #"""
     (function() {
         function describe(el) {
@@ -1446,6 +1498,25 @@ enum StudyCodeEngine {
     }
 }
 
+// MARK: - ネイティブ本棚モデル
+
+struct BookshelfBookItem: Identifiable, Equatable {
+    let id: Int
+    let title: String
+    let imageURL: String
+}
+
+struct BookshelfFilterItem: Identifiable, Equatable {
+    let id: Int
+    let title: String
+    let isSelected: Bool
+}
+
+struct BookshelfFooterItem: Identifiable, Equatable {
+    let id: Int
+    let title: String
+}
+
 // MARK: - WebViewModel
 
 final class WebViewModel: ObservableObject {
@@ -1459,6 +1530,14 @@ final class WebViewModel: ObservableObject {
     @Published var lastErrorMessage: String?
     @Published var isBookViewer = false
     @Published var isSlideViewer = false
+    @Published var isBookshelfPage = false
+    @Published var showWebBookshelfFallback = false
+    @Published var bookshelfBooks: [BookshelfBookItem] = []
+    @Published var bookshelfFilters: [BookshelfFilterItem] = []
+    @Published var bookshelfFooterItems: [BookshelfFooterItem] = []
+    @Published var bookshelfCoverImages: [String: UIImage] = [:]
+    @Published var bookshelfHasSort = false
+    @Published var bookshelfHasAddShelf = false
     @Published var activeSlideTab: String? = nil
     @Published var availableSlideTabs: Set<String> = []
     @Published var nativeAnswerImage: UIImage? = nil
@@ -1893,7 +1972,129 @@ final class WebViewModel: ObservableObject {
     }
 
     func goHome() {
+        showWebBookshelfFallback = false
         openHome()
+    }
+
+    // MARK: ネイティブ本棚連携（認証済み DOM をそのまま SwiftUI 化）
+
+    func refreshBookshelf() {
+        guard let view = currentView else { return }
+        view.evaluateJavaScript(WebScripts.scrapeBookshelfJS) { [weak self] result, _ in
+            guard let self = self, let jsonStr = result as? String,
+                  let data = jsonStr.data(using: .utf8),
+                  let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+                return
+            }
+            let isShelf = obj["isBookshelf"] as? Bool ?? false
+            DispatchQueue.main.async {
+                if self.isBookshelfPage != isShelf {
+                    self.isBookshelfPage = isShelf
+                    if !isShelf {
+                        self.showWebBookshelfFallback = false
+                    }
+                }
+                guard isShelf else {
+                    if !self.bookshelfBooks.isEmpty { self.bookshelfBooks = [] }
+                    return
+                }
+                let rawFilters = obj["filters"] as? [[String: Any]] ?? []
+                self.bookshelfFilters = rawFilters.compactMap { dict in
+                    guard let id = dict["id"] as? Int, let title = dict["title"] as? String else { return nil }
+                    return BookshelfFilterItem(id: id, title: title, isSelected: dict["isSelected"] as? Bool ?? false)
+                }
+                let rawBooks = obj["books"] as? [[String: Any]] ?? []
+                let parsedBooks: [BookshelfBookItem] = rawBooks.compactMap { dict in
+                    guard let id = dict["id"] as? Int, let title = dict["title"] as? String else { return nil }
+                    return BookshelfBookItem(id: id, title: title, imageURL: dict["imageURL"] as? String ?? "")
+                }
+                self.bookshelfBooks = parsedBooks
+                let rawFooters = obj["footers"] as? [[String: Any]] ?? []
+                self.bookshelfFooterItems = rawFooters.compactMap { dict in
+                    guard let id = dict["id"] as? Int, let title = dict["title"] as? String else { return nil }
+                    return BookshelfFooterItem(id: id, title: title)
+                }
+                self.bookshelfHasSort = obj["hasSort"] as? Bool ?? false
+                self.bookshelfHasAddShelf = obj["hasAddShelf"] as? Bool ?? false
+                self.fetchMissingBookshelfCovers(for: parsedBooks, from: view)
+            }
+        }
+    }
+
+    private func fetchMissingBookshelfCovers(for books: [BookshelfBookItem], from view: WKWebView) {
+        let missing = books.map(\.imageURL).filter { !$0.isEmpty && bookshelfCoverImages[$0] == nil }
+        guard !missing.isEmpty else { return }
+        view.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self] cookies in
+            let config = URLSessionConfiguration.default
+            config.httpCookieStorage?.removeCookies(since: .distantPast)
+            for cookie in cookies {
+                config.httpCookieStorage?.setCookie(cookie)
+            }
+            let session = URLSession(configuration: config)
+            for urlStr in Set(missing) {
+                guard let url = URL(string: urlStr) else { continue }
+                session.dataTask(with: url) { data, _, _ in
+                    guard let data = data, let img = UIImage(data: data) else { return }
+                    DispatchQueue.main.async {
+                        self?.bookshelfCoverImages[urlStr] = img
+                    }
+                }.resume()
+            }
+        }
+    }
+
+    func clickBookshelfBook(index: Int) {
+        let js = """
+        (function() {
+            var cards = document.querySelectorAll('.book_textbook');
+            var card = cards[\(index)];
+            if (!card) return false;
+            var target = card.querySelector('.book_img img') || card.querySelector('.book_img') || card;
+            target.click();
+            return true;
+        })()
+        """
+        currentView?.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    func clickBookshelfFilter(index: Int) {
+        let js = """
+        (function() {
+            var btns = document.querySelectorAll('#filter_sub button.menu_style');
+            if (btns[\(index)]) { btns[\(index)].click(); return true; }
+            return false;
+        })()
+        """
+        currentView?.evaluateJavaScript(js) { [weak self] _, _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                self?.refreshBookshelf()
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.70) {
+                self?.refreshBookshelf()
+            }
+        }
+    }
+
+    func clickBookshelfFooter(index: Int) {
+        showWebBookshelfFallback = true
+        let js = """
+        (function() {
+            var btns = document.querySelectorAll('#footer .footer_btn');
+            if (btns[\(index)]) { btns[\(index)].click(); return true; }
+            return false;
+        })()
+        """
+        currentView?.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    func clickBookshelfSort() {
+        showWebBookshelfFallback = true
+        currentView?.evaluateJavaScript("document.getElementById('sort_btn')?.click();", completionHandler: nil)
+    }
+
+    func clickBookshelfAddShelf() {
+        showWebBookshelfFallback = true
+        currentView?.evaluateJavaScript("document.querySelector('.mb_add_icon')?.click();", completionHandler: nil)
     }
 
     func load(urlString: String) {
@@ -2402,6 +2603,17 @@ struct StudyWebView: UIViewRepresentable {
                 }
                 if model.isBookViewer != isBook {
                     model.isBookViewer = isBook
+                }
+                if isSlide || isBook {
+                    if model.isBookshelfPage {
+                        model.isBookshelfPage = false
+                        model.showWebBookshelfFallback = false
+                    }
+                } else {
+                    model.refreshBookshelf()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                        model.refreshBookshelf()
+                    }
                 }
                 if model.isSlideViewer != isSlide {
                     model.isSlideViewer = isSlide

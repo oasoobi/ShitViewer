@@ -110,6 +110,57 @@ extension View {
     }
 
     @ViewBuilder
+    func svpGlassCircle(
+        tint: Color? = nil,
+        interactive: Bool = true,
+        fallback: Color = Color(uiColor: .tertiarySystemFill)
+    ) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            if let tint = tint {
+                if interactive {
+                    self.glassEffect(.regular.tint(tint).interactive(), in: Circle())
+                } else {
+                    self.glassEffect(.regular.tint(tint), in: Circle())
+                }
+            } else {
+                if interactive {
+                    self.glassEffect(.regular.interactive(), in: Circle())
+                } else {
+                    self.glassEffect(.regular, in: Circle())
+                }
+            }
+        } else {
+            self.background(tint ?? fallback, in: Circle())
+        }
+        #else
+        self.background(tint ?? fallback, in: Circle())
+        #endif
+    }
+
+    @ViewBuilder
+    func svpGlassProminentButton(tint: Color = .accentColor) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            self.buttonStyle(.glassProminent)
+                .tint(tint)
+        } else {
+            self.buttonStyle(SVPTapButtonStyle())
+                .foregroundColor(.white)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(tint, in: Capsule())
+        }
+        #else
+        self.buttonStyle(SVPTapButtonStyle())
+            .foregroundColor(.white)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(tint, in: Capsule())
+        #endif
+    }
+
+    @ViewBuilder
     func svpGlassBar(fallback: Color = Color(uiColor: .secondarySystemBackground)) -> some View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
@@ -1193,6 +1244,39 @@ struct ContentView: View {
             )
             .frame(width: max(webFrame.width, 1), height: max(webFrame.height, 1))
             .position(x: webFrame.midX, y: webFrame.midY)
+
+            // ネイティブ Liquid Glass 本棚オーバーレイ（認証済み WebView DOM から直接描画）
+            if webModel.isBookshelfPage && !webModel.showWebBookshelfFallback {
+                NativeBookshelfView(
+                    webModel: webModel,
+                    isDark: effectiveIsDark,
+                    topInset: topToolbarHeight
+                )
+                .frame(width: max(webFrame.width, 1), height: max(webFrame.height, 1))
+                .position(x: webFrame.midX, y: webFrame.midY)
+                .transition(.opacity)
+            } else if webModel.isBookshelfPage && webModel.showWebBookshelfFallback {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        webModel.showWebBookshelfFallback = false
+                        webModel.refreshBookshelf()
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "square.grid.2x2")
+                            .font(.caption.weight(.bold))
+                        Text("ネイティブ本棚")
+                            .font(.caption.weight(.bold))
+                    }
+                    .foregroundColor(.primary)
+                    .padding(.horizontal, 14)
+                    .frame(height: 38)
+                    .svpGlassCapsule(interactive: true)
+                    .shadow(color: .black.opacity(0.18), radius: 8, x: 0, y: 3)
+                }
+                .buttonStyle(SVPTapButtonStyle())
+                .position(x: max(webFrame.maxX - 88, webFrame.midX), y: max(webFrame.maxY - 90, webFrame.minY + topToolbarHeight + 40))
+            }
 
             // 重ね書きキャンバスは WebView の上・ネイティブバー／解答パネルの下に配置
             if currentMode == .overlay, let note = store.selectedNote {
