@@ -2410,7 +2410,7 @@ struct LibraryView: View {
 
     private var emptyDocumentsState: some View {
         VStack(spacing: 14) {
-            Image(systemName: activeTab == .favorites ? "star" : (activeTab == .looseLeaf ? "note.text" : "book.closed"))
+            Image(systemName: activeTab == .favorites ? "star" : (activeTab == .looseLeaf ? "note.text" : (activeTab == .pdfs ? "doc.richtext" : "book.closed")))
                 .font(.system(size: 46, weight: .light))
                 .foregroundColor(.secondary.opacity(0.65))
             Text(emptyTitleText)
@@ -2436,6 +2436,14 @@ struct LibraryView: View {
                     }
                     .buttonStyle(.bordered)
                 }
+                .padding(.top, 4)
+            } else if activeTab == .pdfs && searchText.isEmpty {
+                Button {
+                    showPDFImporter = true
+                } label: {
+                    Label("PDF を読み込む", systemImage: "doc.badge.plus")
+                }
+                .svpGlassProminentButton(tint: .accentColor)
                 .padding(.top, 4)
             } else if activeTab == .looseLeaf && searchText.isEmpty {
                 Button {

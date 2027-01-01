@@ -1143,6 +1143,64 @@ enum WebScripts {
     })();
     """
 
+    static let resolveSlideTextbookPageJS = #"""
+    const paths = (typeof structuredPaths !== 'undefined' && Array.isArray(structuredPaths)) ? structuredPaths : [];
+    const params = new URLSearchParams(window.location.search || '');
+    const id = params.get('id') || '';
+    const sub = params.get('sub') || '';
+    const hash = window.location.hash || '';
+    const hm = hash.match(/page=([^&]+)/);
+    const pageId = hm ? decodeURIComponent(hm[1]) : '';
+
+    function parsePageVal(raw) {
+        const n = parseInt(String(raw || ''), 10);
+        return (!isNaN(n) && n > 0) ? n : 0;
+    }
+
+    if (id && sub && pageId && paths.length > 0) {
+        window.__svpQuesDBCache = window.__svpQuesDBCache || {};
+        const cacheKey = id + '::' + sub;
+        let qdb = window.__svpQuesDBCache[cacheKey];
+        if (qdb === undefined) {
+            qdb = null;
+            for (const tpl of paths) {
+                if (!tpl) continue;
+                const url = tpl.replaceAll('{sub}', encodeURIComponent(sub)).replaceAll('{id}', encodeURIComponent(id));
+                try {
+                    const r = await fetch(url, { credentials: 'include' });
+                    if (r.ok) {
+                        const j = await r.json();
+                        if (j && j.pages && typeof j.pages === 'object') {
+                            qdb = j;
+                            break;
+                        }
+                    }
+                } catch (e) {}
+            }
+            window.__svpQuesDBCache[cacheKey] = qdb;
+        }
+        if (qdb && qdb.pages && qdb.pages[pageId]) {
+            const pg = qdb.pages[pageId];
+            const found = parsePageVal(pg.page || pg.page_no || pg.pageNum || pg.textbook_page || pg.textbookPage || pg.p || '');
+            if (found > 0) return found;
+        }
+    }
+
+    // フォールバック: スライド DOM からページ番号候補を読む
+    const nodes = document.querySelectorAll('[data-page], .page_num, .page-num, .pageNum, .header, .title, h1, h2');
+    for (const el of nodes) {
+        const dp = parsePageVal(el.getAttribute && el.getAttribute('data-page'));
+        if (dp > 0) return dp;
+        const txt = String(el.textContent || '');
+        const m = txt.match(/(?:[Pp]\.?\s*(\d{1,4})|(\d{1,4})\s*ページ)/);
+        if (m) {
+            const n = parsePageVal(m[1] || m[2]);
+            if (n > 0) return n;
+        }
+    }
+    return 0;
+    """#
+
     static let scrapeBookshelfJS = """
     (function() {
         var href = (location.href || '').toLowerCase();
@@ -1539,6 +1597,8 @@ final class WebViewModel: ObservableObject {
     @Published var isBookViewer = false
     @Published var isSlideViewer = false
     @Published var isBookshelfPage = false
+    @Published var currentSlideTextbookPage: Int = 0
+    private var lastResolvedSlideURL: String = ""
     @Published var showWebBookshelfFallback = false
     @Published var bookshelfBooks: [BookshelfBookItem] = []
     @Published var bookshelfFilters: [BookshelfFilterItem] = []
@@ -1595,6 +1655,9 @@ final class WebViewModel: ObservableObject {
         guard isSlideViewer, let webView = currentView else { return }
         if let urlStr = webView.url?.absoluteString {
             StudySessionStore.saveLastStudyURL(urlStr)
+            if urlStr != lastResolvedSlideURL {
+                resolveCurrentSlideTextbookPage()
+            }
         }
         webView.evaluateJavaScript(WebScripts.readSlideStatus) { [weak self] result, _ in
             guard let self = self,
@@ -1827,6 +1890,61 @@ final class WebViewModel: ObservableObject {
         }
     }
 
+    func resolveCurrentSlideTextbookPage(completion: ((Int) -> Void)? = nil) {
+        guard isSlideViewer, let view = currentView else {
+            completion?(0)
+            return
+        }
+        let urlStr = view.url?.absoluteString ?? ""
+        lastResolvedSlideURL = urlStr
+        let args: [String: Any] = [
+            "structuredPaths": AppConfig.structuredSearchJSONPaths
+        ]
+        view.callAsyncJavaScript(
+            WebScripts.resolveSlideTextbookPageJS,
+            arguments: args,
+            in: nil,
+            in: .page
+        ) { [weak self] result in
+            let page: Int
+            if case .success(let value) = result {
+                if let n = value as? Int {
+                    page = n
+                } else if let n = value as? NSNumber {
+                    page = n.intValue
+                } else {
+                    page = 0
+                }
+            } else {
+                page = 0
+            }
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                if self.currentView?.url?.absoluteString == urlStr {
+                    if self.currentSlideTextbookPage != page {
+                        self.currentSlideTextbookPage = page
+                    }
+                }
+                completion?(page)
+            }
+        }
+    }
+
+    func jumpToCurrentSlideTextbookPage() {
+        if currentSlideTextbookPage > 0 {
+            jumpToPageNumber(currentSlideTextbookPage)
+            return
+        }
+        resolveCurrentSlideTextbookPage { [weak self] page in
+            guard let self = self else { return }
+            if page > 0 {
+                self.jumpToPageNumber(page)
+            } else if self.hasPopup {
+                self.closePopup()
+            }
+        }
+    }
+
     func selectSearchHit(_ hit: ProblemSearchHit, preferPaper: Bool = false) {
         if preferPaper, hit.pageNum > 0 {
             jumpToPageNumber(hit.pageNum)
@@ -1836,6 +1954,8 @@ final class WebViewModel: ObservableObject {
             showTOCSheet = false
             closeSlideDrawer()
             answerImageCache.removeAll()
+            currentSlideTextbookPage = hit.pageNum
+            lastResolvedSlideURL = hit.slideURL
             if hasPopup, let popup = currentView, popup !== webView {
                 popup.load(URLRequest(url: url))
             } else {
@@ -1935,6 +2055,8 @@ final class WebViewModel: ObservableObject {
     func slidePrev() {
         showSlideContentsMenu = false
         slideContentsLinks = []
+        currentSlideTextbookPage = 0
+        lastResolvedSlideURL = ""
         currentView?.evaluateJavaScript(WebScripts.clickSlideNav(isNext: false), completionHandler: nil)
         closeSlideDrawer()
         answerImageCache.removeAll()
@@ -1946,6 +2068,8 @@ final class WebViewModel: ObservableObject {
     func slideNext() {
         showSlideContentsMenu = false
         slideContentsLinks = []
+        currentSlideTextbookPage = 0
+        lastResolvedSlideURL = ""
         currentView?.evaluateJavaScript(WebScripts.clickSlideNav(isNext: true), completionHandler: nil)
         closeSlideDrawer()
         answerImageCache.removeAll()
@@ -2739,6 +2863,7 @@ struct StudyWebView: UIViewRepresentable {
                         model.hasSlideContents = false
                         model.slideContentsLinks = []
                         model.showSlideContentsMenu = false
+                        model.currentSlideTextbookPage = 0
                     }
                 } else if isSlide {
                     model.refreshSlideStatus()

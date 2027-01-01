@@ -296,6 +296,7 @@ struct ContentView: View {
 
     @State private var showLibrary = true
     @State private var librarySelection: LibrarySidebarSelection? = .tab(.documents)
+    @State private var preserveWorkspaceOnNextSelect = false
     @State private var isStandaloneWebOnly = false
     @State private var showNoteList = false
     @State private var showSettings = false
@@ -569,9 +570,11 @@ struct ContentView: View {
                             activeAssignmentID = itemID
                         },
                         onSwitchToScratchpad: { item in
+                            let preservedMode: WorkspaceMode = (mode == .overlay) ? .split : mode
                             if mode == .overlay {
                                 modeRaw = WorkspaceMode.split.rawValue
                             }
+                            preserveWorkspaceOnNextSelect = true
                             let label = item?.label
                             let itemID = item?.id
                             let leafID = store.openOrCreateScratchpad(
@@ -580,6 +583,7 @@ struct ContentView: View {
                                 label: label,
                                 paperStyle: .grid
                             )
+                            store.setWorkspaceMode(preservedMode, for: leafID)
                             activeAssignmentID = itemID
                             store.invalidateThumbnail(for: leafID)
                         },
@@ -643,6 +647,10 @@ struct ContentView: View {
     // MARK: ツールバー
 
     private func applyOpenedNoteContext(for id: UUID?) {
+        if preserveWorkspaceOnNextSelect {
+            preserveWorkspaceOnNextSelect = false
+            return
+        }
         guard let id = id, let note = store.notes.first(where: { $0.id == id }) else { return }
         if note.isStandaloneLooseLeaf == true {
             modeRaw = WorkspaceMode.noteOnly.rawValue
@@ -1624,17 +1632,18 @@ struct ContentView: View {
     private var slideTopBar: some View {
         SVPGlassContainer(spacing: 10) {
             HStack(spacing: 10) {
-                // ① 左側ナビカプセル（ポップアップ時のみ ‹ 教材 を表示、本棚は下部バーに統合）
+                // ① 左側ナビカプセル（この問題が載っている教材ページへ移動）
                 if webModel.hasPopup {
                     HStack(spacing: 2) {
                         Button {
-                            webModel.closePopup()
+                            webModel.jumpToCurrentSlideTextbookPage()
                         } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "chevron.backward")
+                            HStack(spacing: 5) {
+                                Image(systemName: "book.pages")
+                                    .font(.subheadline.weight(.semibold))
+                                Text(webModel.currentSlideTextbookPage > 0 ? "P\(webModel.currentSlideTextbookPage) へ" : "問題のページへ")
                                     .font(.subheadline.weight(.bold))
-                                Text("教材")
-                                    .font(.subheadline.weight(.bold))
+                                    .lineLimit(1)
                                     .fixedSize(horizontal: true, vertical: false)
                             }
                             .foregroundColor(.primary)
@@ -1643,6 +1652,7 @@ struct ContentView: View {
                             .contentShape(Capsule())
                         }
                         .buttonStyle(SVPTapButtonStyle())
+                        .accessibilityLabel(webModel.currentSlideTextbookPage > 0 ? "教材の \(webModel.currentSlideTextbookPage) ページを開く" : "この問題がある教材ページを開く")
                     }
                     .padding(.horizontal, 4)
                     .frame(height: 44)
@@ -1651,86 +1661,63 @@ struct ContentView: View {
 
                 Spacer(minLength: 6)
 
-                // ② 右側アクションカプセル（ルーズリーフ ｜ コンテンツ ｜ タイマー）
-                HStack(spacing: 2) {
-                    if !isStandaloneWebOnly {
-                        Button {
-                            openScratchpadFromCurrentNote()
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: store.selectedNote?.isScratchpad == true ? "arrow.uturn.backward" : "note.text")
-                                    .font(.subheadline.weight(.semibold))
-                                Text(store.selectedNote?.isScratchpad == true ? "元のノート" : "ルーズリーフ")
-                                    .font(.subheadline.weight(.bold))
-                                    .lineLimit(1)
-                                    .fixedSize(horizontal: true, vertical: false)
+                // ② 右側アクションカプセル（コンテンツ ｜ タイマー）
+                if webModel.hasSlideContents || !webModel.slideTimerText.isEmpty {
+                    HStack(spacing: 2) {
+                        if webModel.hasSlideContents {
+                            Button {
+                                webModel.openSlideContentsMenu()
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "play.rectangle.on.rectangle")
+                                        .font(.subheadline.weight(.semibold))
+                                    Text("コンテンツ")
+                                        .font(.subheadline.weight(.bold))
+                                        .fixedSize(horizontal: true, vertical: false)
+                                }
+                                .foregroundColor(webModel.showSlideContentsMenu ? .white : .primary)
+                                .padding(.horizontal, 12)
+                                .frame(height: 36)
+                                .background(
+                                    webModel.showSlideContentsMenu ? Color.accentColor : Color.clear,
+                                    in: Capsule()
+                                )
+                                .contentShape(Capsule())
                             }
-                            .foregroundColor(store.selectedNote?.isScratchpad == true ? .white : .primary)
-                            .padding(.horizontal, 12)
-                            .frame(height: 36)
-                            .background(
-                                store.selectedNote?.isScratchpad == true ? Color.accentColor : Color.clear,
-                                in: Capsule()
-                            )
-                            .contentShape(Capsule())
+                            .buttonStyle(SVPTapButtonStyle())
+                            .popover(
+                                isPresented: $webModel.showSlideContentsMenu,
+                                attachmentAnchor: .rect(.bounds),
+                                arrowEdge: .top
+                            ) {
+                                slideContentsPopover
+                            }
                         }
-                        .buttonStyle(SVPTapButtonStyle())
-                        .accessibilityLabel(store.selectedNote?.isScratchpad == true ? "元のノートに戻る" : "ルーズリーフを開く")
-                    }
 
-                    if webModel.hasSlideContents {
-                        Button {
-                            webModel.openSlideContentsMenu()
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "play.rectangle.on.rectangle")
-                                    .font(.subheadline.weight(.semibold))
-                                Text("コンテンツ")
-                                    .font(.subheadline.weight(.bold))
-                                    .fixedSize(horizontal: true, vertical: false)
+                        if !webModel.slideTimerText.isEmpty {
+                            Button {
+                                webModel.toggleSlideTimer()
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: webModel.isSlideTimerPaused ? "play.fill" : "pause.fill")
+                                        .font(.caption.weight(.bold))
+                                    Text(webModel.slideTimerText)
+                                        .font(.system(.subheadline, design: .monospaced).weight(.bold))
+                                        .fixedSize(horizontal: true, vertical: false)
+                                }
+                                .foregroundColor(webModel.isSlideTimerPaused ? .orange : .primary)
+                                .padding(.horizontal, 12)
+                                .frame(height: 36)
+                                .contentShape(Capsule())
                             }
-                            .foregroundColor(webModel.showSlideContentsMenu ? .white : .primary)
-                            .padding(.horizontal, 12)
-                            .frame(height: 36)
-                            .background(
-                                webModel.showSlideContentsMenu ? Color.accentColor : Color.clear,
-                                in: Capsule()
-                            )
-                            .contentShape(Capsule())
-                        }
-                        .buttonStyle(SVPTapButtonStyle())
-                        .popover(
-                            isPresented: $webModel.showSlideContentsMenu,
-                            attachmentAnchor: .rect(.bounds),
-                            arrowEdge: .top
-                        ) {
-                            slideContentsPopover
+                            .buttonStyle(SVPTapButtonStyle())
+                            .accessibilityLabel(webModel.isSlideTimerPaused ? "タイマーを再開" : "タイマーを一時停止")
                         }
                     }
-
-                    if !webModel.slideTimerText.isEmpty {
-                        Button {
-                            webModel.toggleSlideTimer()
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: webModel.isSlideTimerPaused ? "play.fill" : "pause.fill")
-                                    .font(.caption.weight(.bold))
-                                Text(webModel.slideTimerText)
-                                    .font(.system(.subheadline, design: .monospaced).weight(.bold))
-                                    .fixedSize(horizontal: true, vertical: false)
-                            }
-                            .foregroundColor(webModel.isSlideTimerPaused ? .orange : .primary)
-                            .padding(.horizontal, 12)
-                            .frame(height: 36)
-                            .contentShape(Capsule())
-                        }
-                        .buttonStyle(SVPTapButtonStyle())
-                        .accessibilityLabel(webModel.isSlideTimerPaused ? "タイマーを再開" : "タイマーを一時停止")
-                    }
+                    .padding(.horizontal, 4)
+                    .frame(height: 44)
+                    .svpGlassCapsule()
                 }
-                .padding(.horizontal, 4)
-                .frame(height: 44)
-                .svpGlassCapsule()
             }
         }
         .padding(.horizontal, 12)
@@ -2385,15 +2372,18 @@ struct ContentView: View {
         store.setPDFPage(item.pdfPageIndex, for: parentNoteID)
 
         if openInScratchpad {
+            let preservedMode: WorkspaceMode = (mode == .overlay) ? .split : mode
             if mode == .overlay {
                 modeRaw = WorkspaceMode.split.rawValue
             }
-            store.openOrCreateScratchpad(
+            preserveWorkspaceOnNextSelect = true
+            let leafID = store.openOrCreateScratchpad(
                 for: parentNoteID,
                 assignmentItemID: item.id,
                 label: item.label,
                 paperStyle: .grid
             )
+            store.setWorkspaceMode(preservedMode, for: leafID)
         } else {
             store.select(parentNoteID)
         }
@@ -2427,13 +2417,16 @@ struct ContentView: View {
            store.notes.contains(where: { $0.id == returnID }) {
             store.flush()
             pendingPasteAfterSwitch = false
+            preserveWorkspaceOnNextSelect = true
             store.select(returnID)
             return
         }
-        // スプリットモードに自動で合わせてルーズリーフを開く
+        // 現在の表示モード（スプリット等）を維持し、重ね書きの場合のみスプリットに切り替える
+        let preservedMode: WorkspaceMode = (mode == .overlay) ? .split : mode
         if mode == .overlay {
             modeRaw = WorkspaceMode.split.rawValue
         }
+        preserveWorkspaceOnNextSelect = true
         let targetStyle: PaperStyle = current.hasPDF ? .grid : current.paperStyle
         if current.hasPDF,
            let aid = activeAssignmentID,
@@ -2444,9 +2437,11 @@ struct ContentView: View {
                 label: item.label,
                 paperStyle: targetStyle
             )
+            store.setWorkspaceMode(preservedMode, for: store.selectedNoteID)
             showToast("\(item.label) のルーズリーフを開きました")
         } else {
             store.openOrCreateScratchpad(for: current.id, paperStyle: targetStyle)
+            store.setWorkspaceMode(preservedMode, for: store.selectedNoteID)
             showToast("ルーズリーフを開きました（書き終わったら「元へ貼付」）")
         }
     }
