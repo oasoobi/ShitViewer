@@ -10,25 +10,25 @@ import UniformTypeIdentifiers
 // MARK: - モード
 
 enum WorkspaceMode: String, CaseIterable, Identifiable {
+    case noteOnly
     case split
     case overlay
-    case noteOnly
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
+        case .noteOnly: return "ノートのみ"
         case .split: return "スプリット"
         case .overlay: return "重ね書き"
-        case .noteOnly: return "ノートのみ"
         }
     }
 
     var symbolName: String {
         switch self {
+        case .noteOnly: return "doc.text"
         case .split: return "rectangle.split.2x1"
         case .overlay: return "square.on.square"
-        case .noteOnly: return "doc.text"
         }
     }
 }
@@ -267,6 +267,8 @@ struct NoteItem: Identifiable, Codable, Equatable {
     var paperSize: LooseLeafPaperSize?
     /// ルーズリーフが横向きかどうか（nil / false = 縦向き）
     var isLandscapePaper: Bool?
+    /// ノートごとの表示モード（nil = 既定の .noteOnly）
+    var workspaceModeRaw: String?
 
     func paperSheetPointSize() -> CGSize? {
         guard let base = paperSize?.aspectSize else { return nil }
@@ -304,7 +306,8 @@ struct NoteItem: Identifiable, Codable, Equatable {
         coverColorHex: String? = nil,
         isStandaloneLooseLeaf: Bool? = nil,
         paperSize: LooseLeafPaperSize? = nil,
-        isLandscapePaper: Bool? = nil
+        isLandscapePaper: Bool? = nil,
+        workspaceModeRaw: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -329,6 +332,7 @@ struct NoteItem: Identifiable, Codable, Equatable {
         self.isStandaloneLooseLeaf = isStandaloneLooseLeaf
         self.paperSize = paperSize
         self.isLandscapePaper = isLandscapePaper
+        self.workspaceModeRaw = workspaceModeRaw
     }
 
     init(from decoder: Decoder) throws {
@@ -356,6 +360,7 @@ struct NoteItem: Identifiable, Codable, Equatable {
         isStandaloneLooseLeaf = try c.decodeIfPresent(Bool.self, forKey: .isStandaloneLooseLeaf)
         paperSize = try c.decodeIfPresent(LooseLeafPaperSize.self, forKey: .paperSize)
         isLandscapePaper = try c.decodeIfPresent(Bool.self, forKey: .isLandscapePaper)
+        workspaceModeRaw = try c.decodeIfPresent(String.self, forKey: .workspaceModeRaw)
     }
 }
 
@@ -766,6 +771,14 @@ final class NoteStore: ObservableObject {
         guard let id = id, let index = notes.firstIndex(where: { $0.id == id }) else { return }
         guard notes[index].sourceURL != urlString else { return }
         notes[index].sourceURL = urlString
+        dirtyIndex = true
+        scheduleSave()
+    }
+
+    func setWorkspaceMode(_ mode: WorkspaceMode, for id: UUID?) {
+        guard let id = id, let index = notes.firstIndex(where: { $0.id == id }) else { return }
+        guard notes[index].workspaceModeRaw != mode.rawValue else { return }
+        notes[index].workspaceModeRaw = mode.rawValue
         dirtyIndex = true
         scheduleSave()
     }

@@ -221,7 +221,7 @@ private final class AppSettingsStore: ObservableObject {
 
     private init() {
         let d = UserDefaults.standard
-        workspaceModeRaw = d.string(forKey: "workspaceMode") ?? WorkspaceMode.split.rawValue
+        workspaceModeRaw = d.string(forKey: "workspaceMode") ?? WorkspaceMode.noteOnly.rawValue
         splitRatio = d.object(forKey: "splitRatio") as? Double ?? 0.5
         swapSplitSides = d.object(forKey: "swapSplitSides") as? Bool ?? false
         isToolbarCollapsed = d.object(forKey: "isToolbarCollapsed") as? Bool ?? false
@@ -422,11 +422,7 @@ struct ContentView: View {
                         store.select(id)
                         let opened = store.notes.first(where: { $0.id == id })
                         activeAssignmentID = opened?.assignmentItemID
-                        if opened?.isStandaloneLooseLeaf == true {
-                            modeRaw = WorkspaceMode.noteOnly.rawValue
-                        } else if mode == .overlay {
-                            modeRaw = WorkspaceMode.split.rawValue
-                        }
+                        applyOpenedNoteContext(for: id)
                         withAnimation(.spring(response: 0.32, dampingFraction: 0.92)) {
                             showLibrary = false
                         }
@@ -507,6 +503,10 @@ struct ContentView: View {
         .onChange(of: webModel.currentURLString) { newValue in
             guard !isStandaloneWebOnly && !showLibrary else { return }
             store.updateSourceURL(newValue, for: store.selectedNoteID)
+        }
+        .onChange(of: store.selectedNoteID) { newID in
+            guard !isStandaloneWebOnly && !showLibrary else { return }
+            applyOpenedNoteContext(for: newID)
         }
         .sheet(isPresented: $showNoteList) {
             NoteListSheet(store: store)
@@ -622,17 +622,32 @@ struct ContentView: View {
 
     // MARK: ツールバー
 
+    private func applyOpenedNoteContext(for id: UUID?) {
+        guard let id = id, let note = store.notes.first(where: { $0.id == id }) else { return }
+        if note.isStandaloneLooseLeaf == true {
+            modeRaw = WorkspaceMode.noteOnly.rawValue
+        } else {
+            modeRaw = note.workspaceModeRaw ?? WorkspaceMode.noteOnly.rawValue
+        }
+        if let saved = note.sourceURL, !saved.isEmpty {
+            webModel.loadURLString(saved)
+        } else {
+            webModel.goHome()
+        }
+    }
+
     private var collapsedExpandButton: some View {
         Button {
             isToolbarCollapsed = false
         } label: {
             Image(systemName: "chevron.down")
                 .font(.footnote.weight(.semibold))
-                .padding(9)
-                .background(.thinMaterial, in: Circle())
-                .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
+                .foregroundColor(.primary)
+                .frame(width: 40, height: 40)
+                .svpGlassCircle(interactive: true)
+                .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SVPTapButtonStyle())
         .padding(8)
         .accessibilityLabel("ツールバーを開く")
     }
@@ -969,6 +984,7 @@ struct ContentView: View {
             ForEach(WorkspaceMode.allCases) { item in
                 Button {
                     modeRaw = item.rawValue
+                    store.setWorkspaceMode(item, for: store.selectedNoteID)
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: item.symbolName)
@@ -1568,9 +1584,9 @@ struct ContentView: View {
     private var slideTopBar: some View {
         SVPGlassContainer(spacing: 10) {
             HStack(spacing: 10) {
-                // ① 左側ナビカプセル（‹ 教材 ｜ 本棚）
-                HStack(spacing: 2) {
-                    if webModel.hasPopup {
+                // ① 左側ナビカプセル（ポップアップ時のみ ‹ 教材 を表示、本棚は下部バーに統合）
+                if webModel.hasPopup {
+                    HStack(spacing: 2) {
                         Button {
                             webModel.closePopup()
                         } label: {
@@ -1587,41 +1603,11 @@ struct ContentView: View {
                             .contentShape(Capsule())
                         }
                         .buttonStyle(SVPTapButtonStyle())
-
-                        Button {
-                            webModel.openHome()
-                        } label: {
-                            Image(systemName: "books.vertical")
-                                .font(.system(size: 16, weight: .medium))
-                                .foregroundColor(.primary)
-                                .frame(width: 36, height: 36)
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(SVPTapButtonStyle())
-                        .accessibilityLabel("本棚を開く（教材切替）")
-                    } else {
-                        Button {
-                            webModel.openHome()
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "books.vertical")
-                                    .font(.subheadline.weight(.semibold))
-                                Text("本棚")
-                                    .font(.subheadline.weight(.bold))
-                                    .fixedSize(horizontal: true, vertical: false)
-                            }
-                            .foregroundColor(.primary)
-                            .padding(.horizontal, 12)
-                            .frame(height: 36)
-                            .contentShape(Capsule())
-                        }
-                        .buttonStyle(SVPTapButtonStyle())
-                        .accessibilityLabel("本棚を開く（教材切替）")
                     }
+                    .padding(.horizontal, 4)
+                    .frame(height: 44)
+                    .svpGlassCapsule()
                 }
-                .padding(.horizontal, 4)
-                .frame(height: 44)
-                .svpGlassCapsule()
 
                 Spacer(minLength: 6)
 
@@ -2830,17 +2816,69 @@ private struct NoteListSheet: View {
     @ObservedObject var store: NoteStore
     @Environment(\.dismiss) private var dismiss
 
+    private enum ListFilter: String, CaseIterable, Identifiable {
+        case all
+        case looseLeafOnly
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .all: return "すべて"
+            case .looseLeafOnly: return "ルーズリーフのみ"
+            }
+        }
+    }
+
+    @State private var filter: ListFilter = .all
     @State private var renameTarget: NoteItem?
     @State private var renameText: String = ""
     @State private var deleteTarget: NoteItem?
     @State private var showDeleteConfirm = false
 
+    private var currentParentNoteID: UUID? {
+        guard let selected = store.selectedNote else { return nil }
+        return selected.returnNoteID ?? selected.id
+    }
+
+    private var displayedNotes: [NoteItem] {
+        switch filter {
+        case .all:
+            return store.notes
+        case .looseLeafOnly:
+            if let parentID = currentParentNoteID {
+                let childLooseLeafs = store.notes.filter { $0.returnNoteID == parentID }
+                if !childLooseLeafs.isEmpty {
+                    return childLooseLeafs
+                }
+            }
+            return store.notes.filter { $0.isScratchpad }
+        }
+    }
+
     var body: some View {
         NavigationStack {
             List {
                 Section {
-                    ForEach(store.notes) { note in
-                        noteRow(note)
+                    Picker("表示切替", selection: $filter) {
+                        ForEach(ListFilter.allCases) { item in
+                            Text(item.title).tag(item)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+                }
+
+                Section {
+                    if displayedNotes.isEmpty {
+                        Text("このノートに紐づくルーズリーフはまだありません")
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.vertical, 12)
+                    } else {
+                        ForEach(displayedNotes) { note in
+                            noteRow(note)
+                        }
                     }
                 } footer: {
                     Text("タイトルをタップで切替。右スワイプで名前変更・削除。書き込みは自動保存されます（計算ノートと重ね書きは別々に保存）。")

@@ -1981,6 +1981,30 @@ final class WebViewModel: ObservableObject {
         scheduleBookshelfRefresh()
     }
 
+    func loadURLString(_ rawURL: String) {
+        let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let url = URL(string: trimmed) else {
+            goHome()
+            return
+        }
+        onClosePopup?()
+        showWebBookshelfFallback = false
+        if currentURLString == trimmed {
+            if isBookshelfURL(trimmed) {
+                scheduleBookshelfRefresh()
+            }
+            return
+        }
+        webView?.load(URLRequest(url: url))
+        if isBookshelfURL(trimmed) {
+            scheduleBookshelfRefresh()
+        }
+    }
+
+    private func isBookshelfURL(_ rawURL: String) -> Bool {
+        rawURL.lowercased().contains("bookshelf") || rawURL == WebViewModel.homeURLString
+    }
+
     // MARK: ネイティブ本棚連携（認証済み DOM をそのまま SwiftUI 化）
 
     func scheduleBookshelfRefresh(allowClearIfEmpty: Bool = false) {
