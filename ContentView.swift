@@ -310,6 +310,7 @@ struct ContentView: View {
     @State private var showAssignmentSheet = false
     @State private var activeAssignmentID: UUID? = nil
     @State private var pendingAutoAssignment: (item: AssignmentItem, parentNoteID: UUID)? = nil
+    @State private var textbookSyncToken: Int = 0
     @State private var activeBinderID: UUID? = nil
     @State private var presentedBinderManager: BinderManagerTarget? = nil
     @State private var pdfImportError: String? = nil
@@ -2430,6 +2431,8 @@ struct ContentView: View {
     }
 
     private func syncTextbookForAssignmentItem(_ item: AssignmentItem, parentNoteID: UUID) {
+        textbookSyncToken &+= 1
+        let syncToken = textbookSyncToken
         let allItems = store.notes.first(where: { $0.id == parentNoteID })?.pdfAssignmentItems ?? []
         if let savedURL = item.linkedSlideURL, !savedURL.isEmpty {
             webModel.openLinkedTextbook(
@@ -2443,8 +2446,28 @@ struct ContentView: View {
             webModel.openLinkedTextbook(pageNum: savedPage, slideURL: nil, title: item.linkedProblemTitle ?? item.label)
             return
         }
-        webModel.searchProblemNumber(item.searchQuery) { hits, _ in
-            guard !hits.isEmpty else { return }
+        // 直近の紐付け済みページ（前後の問題）を参考値にし、同点候補があるときも止まらず追従させる
+        let neighborPage: Int? = {
+            if let idx = allItems.firstIndex(where: { $0.id == item.id }) {
+                let prevPages = allItems[..<idx].reversed().compactMap(\.linkedTextbookPage).filter { $0 > 0 }
+                if let p = prevPages.first { return p }
+                let nextPages = allItems[idx...].dropFirst().compactMap(\.linkedTextbookPage).filter { $0 > 0 }
+                if let n = nextPages.first { return n }
+            }
+            return webModel.currentSlideTextbookPage > 0 ? webModel.currentSlideTextbookPage : nil
+        }()
+
+        webModel.searchProblemNumber(item.searchQuery) { hits, errMsg in
+            // 途中でさらに別の問題へ切り替わっていたら古い結果を捨てる
+            guard self.textbookSyncToken == syncToken else { return }
+            if hits.isEmpty {
+                if let err = errMsg, err.contains("教材ID") {
+                    self.pendingAutoAssignment = (item: item, parentNoteID: parentNoteID)
+                    return
+                }
+                self.showToast("「\(item.label)」が見つかりませんでした")
+                return
+            }
             let result = AssignmentMatcher.rankCandidates(item: item, allItems: allItems, hits: hits)
             if let best = result.best {
                 self.store.updateAssignmentLink(
@@ -2455,6 +2478,23 @@ struct ContentView: View {
                     problemTitle: best.title
                 )
                 self.webModel.selectSearchHit(best, preferPaper: false)
+                return
+            }
+            // 同点候補が複数ある場合も、前後問題の教材ページに最も近い候補へ自動追従する
+            let pool = result.ranked.isEmpty ? hits : result.ranked
+            let chosen: ProblemSearchHit = {
+                if let refPage = neighborPage {
+                    let withPage = pool.filter { $0.pageNum > 0 }
+                    if let closest = withPage.min(by: { abs($0.pageNum - refPage) < abs($1.pageNum - refPage) }) {
+                        return closest
+                    }
+                }
+                return pool[0]
+            }()
+            self.webModel.selectSearchHit(chosen, preferPaper: false)
+            if pool.count > 1 {
+                let pText = chosen.pageNum > 0 ? "（P\(chosen.pageNum)）" : ""
+                self.showToast("\(chosen.title)\(pText) を表示中（他候補あり）")
             }
         }
     }

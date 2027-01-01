@@ -208,13 +208,6 @@ private struct NotebookCoverView: View {
                     if !mini {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack(alignment: .top) {
-                                Text("バインダー")
-                                    .font(.system(size: 9.5, weight: .bold))
-                                    .foregroundColor(.white)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 3)
-                                    .background(accent.opacity(0.92), in: Capsule())
-                                Spacer()
                                 if note.isPinned {
                                     Image(systemName: "star.fill")
                                         .font(.system(size: 11, weight: .bold))
@@ -222,6 +215,13 @@ private struct NotebookCoverView: View {
                                         .padding(5)
                                         .background(Color.black.opacity(0.45), in: Circle())
                                 }
+                                Spacer()
+                                Text("バインダー")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 3)
+                                    .background(accent.opacity(0.92), in: Capsule())
                             }
                             Spacer()
                             Text("\(sheetCount) 枚")
@@ -316,15 +316,8 @@ private struct NotebookCoverView: View {
                             .padding(.horizontal, ruleInset)
                             .padding(.top, h * 0.30)
                         } else {
-                            // 全カード共通: 左上バッジ＋右上ピン留め星
+                            // 全カード共通: 左上ピン留め星＋右上バッジ
                             HStack(alignment: .top) {
-                                Text("ノート")
-                                    .font(.system(size: 9.5, weight: .bold))
-                                    .foregroundColor(.white)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 3)
-                                    .background(accent.opacity(0.92), in: Capsule())
-                                Spacer()
                                 if note.isPinned {
                                     Image(systemName: "star.fill")
                                         .font(.system(size: 10, weight: .bold))
@@ -332,6 +325,13 @@ private struct NotebookCoverView: View {
                                         .padding(4.5)
                                         .background(Color.black.opacity(0.45), in: Circle())
                                 }
+                                Spacer()
+                                Text("ノート")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 3)
+                                    .background(accent.opacity(0.92), in: Capsule())
                             }
                             .padding(.top, 7)
                             .padding(.horizontal, 7)
@@ -450,15 +450,6 @@ private struct NotebookCoverView: View {
                     if !mini {
                         VStack {
                             HStack(alignment: .top) {
-                                Text("PDF · \(note.pdfPageCount)p")
-                                    .font(.system(size: 10, weight: .bold))
-                                    .foregroundColor(.white)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 3)
-                                    .background(Color.red.opacity(0.86), in: Capsule())
-
-                                Spacer()
-
                                 if note.isPinned {
                                     Image(systemName: "star.fill")
                                         .font(.system(size: 11, weight: .bold))
@@ -466,6 +457,15 @@ private struct NotebookCoverView: View {
                                         .padding(5)
                                         .background(Color.black.opacity(0.54), in: Circle())
                                 }
+
+                                Spacer()
+
+                                Text("PDF · \(note.pdfPageCount)p")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 3)
+                                    .background(Color.red.opacity(0.86), in: Capsule())
                             }
                             .padding(7)
 
@@ -543,13 +543,6 @@ private struct NotebookCoverView: View {
                 if !mini {
                     VStack {
                         HStack(alignment: .top) {
-                            Text("リーフ")
-                                .font(.system(size: 9.5, weight: .bold))
-                                .foregroundColor(.white)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 3)
-                                .background(Color.teal.opacity(0.92), in: Capsule())
-                            Spacer()
                             if note.isPinned {
                                 Image(systemName: "star.fill")
                                     .font(.system(size: 11, weight: .bold))
@@ -557,6 +550,13 @@ private struct NotebookCoverView: View {
                                     .padding(5)
                                     .background(Color.black.opacity(0.45), in: Circle())
                             }
+                            Spacer()
+                            Text("リーフ")
+                                .font(.system(size: 9.5, weight: .bold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3)
+                                .background(Color.teal.opacity(0.92), in: Capsule())
                         }
                         .padding(.top, 7)
                         .padding(.leading, max(16, w * 0.13))

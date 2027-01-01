@@ -1972,6 +1972,8 @@ final class WebViewModel: ObservableObject {
         }
     }
 
+    private var searchRequestToken = 0
+
     func searchProblemNumber(_ rawQuery: String, completion: (([ProblemSearchHit], String?) -> Void)? = nil) {
         let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else {
@@ -1985,6 +1987,8 @@ final class WebViewModel: ObservableObject {
             completion?([], "教材画面を読み込み中です")
             return
         }
+        searchRequestToken &+= 1
+        let requestToken = searchRequestToken
         isSearchingProblem = true
         searchStatusMessage = nil
         searchHits = []
@@ -2002,6 +2006,8 @@ final class WebViewModel: ObservableObject {
         ) { [weak self] result in
             guard let self = self else { return }
             DispatchQueue.main.async {
+                // 新しい検索が既に走っている場合は古い結果を反映しない
+                guard self.searchRequestToken == requestToken else { return }
                 self.isSearchingProblem = false
                 switch result {
                 case .success(let value):

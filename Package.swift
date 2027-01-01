@@ -5,6 +5,7 @@ import AppleProductTypes
 
 let package = Package(
     name: "StudyViewer",
+    defaultLocalization: "ja",
     platforms: [
         .iOS("16.0")
     ],
