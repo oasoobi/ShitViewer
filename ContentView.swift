@@ -1730,14 +1730,14 @@ struct ContentView: View {
     private func bookControlBar(bottomInset: CGFloat) -> some View {
         SVPGlassContainer(spacing: 10) {
             HStack(spacing: 10) {
-                // ① 前へ ｜ 目次 ｜ 次へ を 1 つの統合カプセルに結合
+                // ① ページ送り（コンパクト独立カプセル）
                 HStack(spacing: 2) {
                     Button {
                         webModel.slidePrev()
                     } label: {
                         Image(systemName: "chevron.left")
                             .font(.body.weight(.semibold))
-                            .frame(width: 48, height: 38)
+                            .frame(width: 42, height: 38)
                             .foregroundColor(.primary)
                             .contentShape(Capsule())
                     }
@@ -1745,46 +1745,11 @@ struct ContentView: View {
                     .accessibilityLabel("前のページ")
 
                     Button {
-                        webModel.openTableOfContents()
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "list.bullet")
-                                .font(.subheadline.weight(.semibold))
-                            Text("目次")
-                                .font(.subheadline.weight(.bold))
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-                        .frame(maxWidth: .infinity, minHeight: 38)
-                        .foregroundColor(.primary)
-                        .contentShape(Capsule())
-                    }
-                    .buttonStyle(SVPTapButtonStyle())
-                    .accessibilityLabel("目次を開く")
-
-                    Button {
-                        webModel.openHome()
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "books.vertical")
-                                .font(.subheadline.weight(.semibold))
-                            Text("本棚")
-                                .font(.subheadline.weight(.bold))
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-                        .padding(.horizontal, 10)
-                        .frame(minHeight: 38)
-                        .foregroundColor(.primary)
-                        .contentShape(Capsule())
-                    }
-                    .buttonStyle(SVPTapButtonStyle())
-                    .accessibilityLabel("本棚を開く（教材切替）")
-
-                    Button {
                         webModel.slideNext()
                     } label: {
                         Image(systemName: "chevron.right")
                             .font(.body.weight(.semibold))
-                            .frame(width: 48, height: 38)
+                            .frame(width: 42, height: 38)
                             .foregroundColor(.primary)
                             .contentShape(Capsule())
                     }
@@ -1795,7 +1760,49 @@ struct ContentView: View {
                 .frame(height: 46)
                 .svpGlassCapsule()
 
-                // ② ルーズリーフ / 元のノート（独立インタラクティブガラス）
+                // ② 目次（独立ガラスカプセル）
+                Button {
+                    webModel.openTableOfContents()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "list.bullet")
+                            .font(.subheadline.weight(.semibold))
+                        Text("目次")
+                            .font(.subheadline.weight(.bold))
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .padding(.horizontal, 16)
+                    .frame(height: 46)
+                    .svpGlassCapsule(interactive: true)
+                    .foregroundColor(.primary)
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(SVPTapButtonStyle())
+                .accessibilityLabel("目次を開く")
+
+                // ③ 本棚（独立ガラスカプセル）
+                Button {
+                    webModel.openHome()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "books.vertical")
+                            .font(.subheadline.weight(.semibold))
+                        Text("本棚")
+                            .font(.subheadline.weight(.bold))
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .padding(.horizontal, 16)
+                    .frame(height: 46)
+                    .svpGlassCapsule(interactive: true)
+                    .foregroundColor(.primary)
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(SVPTapButtonStyle())
+                .accessibilityLabel("本棚を開く（教材切替）")
+
+                Spacer(minLength: 4)
+
+                // ④ ルーズリーフ / 元のノート（独立インタラクティブガラス）
                 Button {
                     openScratchpadFromCurrentNote()
                 } label: {
@@ -1854,18 +1861,6 @@ struct ContentView: View {
                     .accessibilityLabel("目次を開く")
 
                     Button {
-                        webModel.openHome()
-                    } label: {
-                        Image(systemName: "books.vertical")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(width: 40, height: 38)
-                            .foregroundColor(.primary)
-                            .contentShape(Capsule())
-                    }
-                    .buttonStyle(SVPTapButtonStyle())
-                    .accessibilityLabel("本棚を開く（教材切替）")
-
-                    Button {
                         webModel.slideNext()
                     } label: {
                         Image(systemName: "chevron.right")
@@ -1881,7 +1876,21 @@ struct ContentView: View {
                 .frame(height: 46)
                 .svpGlassCapsule()
 
-                // ② 指針 ｜ 答 ｜ 詳解 を 1 カプセルに結合
+                // ② 本棚（独立丸ガラス）
+                Button {
+                    webModel.openHome()
+                } label: {
+                    Image(systemName: "books.vertical")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(width: 46, height: 46)
+                        .svpGlassCapsule(interactive: true)
+                        .foregroundColor(.primary)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(SVPTapButtonStyle())
+                .accessibilityLabel("本棚を開く（教材切替）")
+
+                // ③ 指針 ｜ 答 ｜ 詳解 を 1 カプセルに結合
                 HStack(spacing: 2) {
                     slideTabButton(label: "指針", icon: "lightbulb.fill")
                     slideTabButton(label: "答", icon: "checkmark.circle.fill")
@@ -1891,7 +1900,7 @@ struct ContentView: View {
                 .frame(height: 46)
                 .svpGlassCapsule()
 
-                // ③ パネル閉じる（独立丸ガラス）
+                // ④ パネル閉じる（独立丸ガラス）
                 Button {
                     webModel.closeSlideDrawer()
                 } label: {
