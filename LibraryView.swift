@@ -261,6 +261,9 @@ private struct NotebookCoverView: View {
                                         .font(.system(size: max(6.5, w * 0.056), weight: .medium))
                                     Text(note.paperStyle.title)
                                         .font(.system(size: max(6.5, w * 0.056), weight: .medium))
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.65)
+                                        .fixedSize(horizontal: true, vertical: false)
                                     Spacer()
                                     if looseLeafCount > 0 {
                                         HStack(spacing: 1.5) {
@@ -595,6 +598,7 @@ struct LibraryView: View {
     @State private var whiteboardFingerDraw: Bool = true
 
     // ドラッグ＆ドロップ・フォルダ開閉アニメーション状態
+    @State private var draggingNoteID: UUID? = nil
     @State private var dropTargetFolderID: UUID? = nil
     @State private var dropTargetRoot: Bool = false
     @State private var dropTargetFavorites: Bool = false
@@ -648,40 +652,107 @@ struct LibraryView: View {
         }
     }
 
-    private func handleNoteDrop(_ providers: [NSItemProvider], toFolder folderID: UUID?) -> Bool {
-        guard let provider = providers.first(where: { $0.canLoadObject(ofClass: NSString.self) }) else {
-            return false
+    private func moveNoteFromDrop(_ noteID: UUID, toFolder folderID: UUID?) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+            store.moveNote(noteID, to: folderID)
         }
-        provider.loadObject(ofClass: NSString.self) { object, _ in
-            guard let idStr = object as? String,
-                  let noteID = UUID(uuidString: idStr) else { return }
-            DispatchQueue.main.async {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
-                    store.moveNote(noteID, to: folderID)
-                }
+        draggingNoteID = nil
+        dropTargetFolderID = nil
+        dropTargetRoot = false
+        dropTargetFavorites = false
+    }
+
+    private func pinNoteFromDrop(_ noteID: UUID) {
+        if let note = store.notes.first(where: { $0.id == noteID }), !note.isPinned {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                store.togglePin(noteID)
             }
         }
-        return true
+        draggingNoteID = nil
+        dropTargetFolderID = nil
+        dropTargetRoot = false
+        dropTargetFavorites = false
+    }
+
+    private func makeFolderDropDelegate(folderID: UUID?) -> LibraryNoteDropDelegate {
+        LibraryNoteDropDelegate(
+            hasActiveDrag: { draggingNoteID != nil },
+            onTargetChanged: { targeted in
+                if let fid = folderID {
+                    if targeted {
+                        dropTargetFolderID = fid
+                    } else if dropTargetFolderID == fid {
+                        dropTargetFolderID = nil
+                    }
+                } else {
+                    dropTargetRoot = targeted
+                }
+            },
+            onPerform: { providers in
+                if let id = draggingNoteID {
+                    moveNoteFromDrop(id, toFolder: folderID)
+                    return true
+                }
+                return handleNoteDrop(providers, toFolder: folderID)
+            }
+        )
+    }
+
+    private func makePinDropDelegate() -> LibraryNoteDropDelegate {
+        LibraryNoteDropDelegate(
+            hasActiveDrag: { draggingNoteID != nil },
+            onTargetChanged: { targeted in
+                dropTargetFavorites = targeted
+            },
+            onPerform: { providers in
+                if let id = draggingNoteID {
+                    pinNoteFromDrop(id)
+                    return true
+                }
+                return handlePinDrop(providers)
+            }
+        )
+    }
+
+    private func handleNoteDrop(_ providers: [NSItemProvider], toFolder folderID: UUID?) -> Bool {
+        if let provider = providers.first(where: { $0.canLoadObject(ofClass: NSString.self) }) {
+            provider.loadObject(ofClass: NSString.self) { object, _ in
+                guard let idStr = object as? String,
+                      let noteID = UUID(uuidString: idStr) else { return }
+                DispatchQueue.main.async {
+                    moveNoteFromDrop(noteID, toFolder: folderID)
+                }
+            }
+            return true
+        }
+        if let provider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) }) {
+            provider.loadItem(forTypeIdentifier: UTType.plainText.identifier, options: nil) { item, _ in
+                let str: String? = (item as? String) ?? (item as? Data).flatMap { String(data: $0, encoding: .utf8) }
+                guard let s = str?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      let noteID = UUID(uuidString: s) else { return }
+                DispatchQueue.main.async {
+                    moveNoteFromDrop(noteID, toFolder: folderID)
+                }
+            }
+            return true
+        }
+        return false
     }
 
     private func handlePinDrop(_ providers: [NSItemProvider]) -> Bool {
-        guard let provider = providers.first(where: { $0.canLoadObject(ofClass: NSString.self) }) else {
-            return false
-        }
-        provider.loadObject(ofClass: NSString.self) { object, _ in
-            guard let idStr = object as? String,
-                  let noteID = UUID(uuidString: idStr) else { return }
-            DispatchQueue.main.async {
-                if let note = store.notes.first(where: { $0.id == noteID }), !note.isPinned {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
-                        store.togglePin(noteID)
-                    }
+        if let provider = providers.first(where: { $0.canLoadObject(ofClass: NSString.self) }) {
+            provider.loadObject(ofClass: NSString.self) { object, _ in
+                guard let idStr = object as? String,
+                      let noteID = UUID(uuidString: idStr) else { return }
+                DispatchQueue.main.async {
+                    pinNoteFromDrop(noteID)
                 }
             }
+            return true
         }
-        return true
+        return false
     }
 
     private var currentFolder: NoteFolder? {
@@ -784,23 +855,13 @@ struct LibraryView: View {
                                 isTabDropTarget ? Color.accentColor.opacity(0.18) : nil
                             )
                             .tag(LibrarySidebarSelection.tab(tab))
-                            .onDrop(of: [.text], isTargeted: Binding(
-                                get: { isTabDropTarget },
-                                set: { targeted in
-                                    if tab == .documents {
-                                        dropTargetRoot = targeted
-                                    } else if tab == .favorites {
-                                        dropTargetFavorites = targeted
-                                    }
-                                }
-                            )) { providers in
-                                if tab == .documents {
-                                    return handleNoteDrop(providers, toFolder: nil)
-                                } else if tab == .favorites {
-                                    return handlePinDrop(providers)
-                                }
-                                return false
-                            }
+                            .contentShape(Rectangle())
+                            .onDrop(
+                                of: [.plainText, .text],
+                                delegate: tab == .documents
+                                    ? makeFolderDropDelegate(folderID: nil)
+                                    : (tab == .favorites ? makePinDropDelegate() : LibraryNoteDropDelegate.noop)
+                            )
                     }
                 }
 
@@ -819,18 +880,11 @@ struct LibraryView: View {
                                 isTargeted ? Color(hex: folder.colorHex).opacity(0.20) : nil
                             )
                             .tag(LibrarySidebarSelection.folder(folder.id))
-                            .onDrop(of: [.text], isTargeted: Binding(
-                                get: { dropTargetFolderID == folder.id },
-                                set: { targeted in
-                                    if targeted {
-                                        dropTargetFolderID = folder.id
-                                    } else if dropTargetFolderID == folder.id {
-                                        dropTargetFolderID = nil
-                                    }
-                                }
-                            )) { providers in
-                                handleNoteDrop(providers, toFolder: folder.id)
-                            }
+                            .contentShape(Rectangle())
+                            .onDrop(
+                                of: [.plainText, .text],
+                                delegate: makeFolderDropDelegate(folderID: folder.id)
+                            )
                         }
                     }
                 }
@@ -864,9 +918,10 @@ struct LibraryView: View {
                                     Label("書類", systemImage: "chevron.left")
                                 }
                                 .tint(dropTargetRoot ? .accentColor : nil)
-                                .onDrop(of: [.text], isTargeted: $dropTargetRoot) { providers in
-                                    handleNoteDrop(providers, toFolder: nil)
-                                }
+                                .onDrop(
+                                    of: [.plainText, .text],
+                                    delegate: makeFolderDropDelegate(folderID: nil)
+                                )
                             }
                         }
 
@@ -1452,18 +1507,11 @@ struct LibraryView: View {
                     .foregroundColor(.secondary)
             }
         }
-        .onDrop(of: [.text], isTargeted: Binding(
-            get: { dropTargetFolderID == folder.id },
-            set: { targeted in
-                if targeted {
-                    dropTargetFolderID = folder.id
-                } else if dropTargetFolderID == folder.id {
-                    dropTargetFolderID = nil
-                }
-            }
-        )) { providers in
-            handleNoteDrop(providers, toFolder: folder.id)
-        }
+        .contentShape(Rectangle())
+        .onDrop(
+            of: [.plainText, .text],
+            delegate: makeFolderDropDelegate(folderID: folder.id)
+        )
         .contextMenu {
             folderMenuContent(folder)
         }
@@ -1515,7 +1563,11 @@ struct LibraryView: View {
                     .lineLimit(1)
             }
         }
-        .modifier(OptionalNoteDragModifier(isEnabled: note.returnNoteID == nil, noteID: note.id) {
+        .modifier(OptionalNoteDragModifier(
+            isEnabled: note.returnNoteID == nil,
+            noteID: note.id,
+            onDragStarted: { draggingNoteID = note.id }
+        ) {
             NotebookCoverView(
                 note: note,
                 thumbnail: thumb,
@@ -1524,7 +1576,7 @@ struct LibraryView: View {
                 assignmentSummary: assignmentSummary,
                 looseLeafCount: looseLeafCount
             )
-            .frame(width: 96, height: 128)
+            .frame(width: 108, height: 146)
         })
         .contextMenu {
             noteMenuContent(note)
@@ -1583,18 +1635,11 @@ struct LibraryView: View {
                         .listRowBackground(
                             dropTargetFolderID == folder.id ? Color(hex: folder.colorHex).opacity(0.18) : nil
                         )
-                        .onDrop(of: [.text], isTargeted: Binding(
-                            get: { dropTargetFolderID == folder.id },
-                            set: { targeted in
-                                if targeted {
-                                    dropTargetFolderID = folder.id
-                                } else if dropTargetFolderID == folder.id {
-                                    dropTargetFolderID = nil
-                                }
-                            }
-                        )) { providers in
-                            handleNoteDrop(providers, toFolder: folder.id)
-                        }
+                        .contentShape(Rectangle())
+                        .onDrop(
+                            of: [.plainText, .text],
+                            delegate: makeFolderDropDelegate(folderID: folder.id)
+                        )
                         .contextMenu {
                             folderMenuContent(folder)
                         }
@@ -1651,7 +1696,11 @@ struct LibraryView: View {
                                 Spacer()
                             }
                         }
-                        .modifier(OptionalNoteDragModifier(isEnabled: note.returnNoteID == nil, noteID: note.id) {
+                        .modifier(OptionalNoteDragModifier(
+                            isEnabled: note.returnNoteID == nil,
+                            noteID: note.id,
+                            onDragStarted: { draggingNoteID = note.id }
+                        ) {
                             NotebookCoverView(
                                 note: note,
                                 thumbnail: thumb,
@@ -1660,7 +1709,7 @@ struct LibraryView: View {
                                 assignmentSummary: nil,
                                 looseLeafCount: 0
                             )
-                            .frame(width: 54, height: 72)
+                            .frame(width: 96, height: 130)
                         })
                         .contextMenu {
                             noteMenuContent(note)
@@ -1896,18 +1945,55 @@ struct LibraryView: View {
     }
 }
 
-// MARK: - ノート用ドラッグ修飾子（ルーズリーフは除外）
+// MARK: - ノート用ドラッグ修飾子＆高信頼 DropDelegate
+
+private struct LibraryNoteDropDelegate: DropDelegate {
+    let hasActiveDrag: () -> Bool
+    let onTargetChanged: (Bool) -> Void
+    let onPerform: ([NSItemProvider]) -> Bool
+
+    static let noop = LibraryNoteDropDelegate(
+        hasActiveDrag: { false },
+        onTargetChanged: { _ in },
+        onPerform: { _ in false }
+    )
+
+    func validateDrop(info: DropInfo) -> Bool {
+        hasActiveDrag() || info.hasItemsConforming(to: [.plainText, .text])
+    }
+
+    func dropEntered(info: DropInfo) {
+        onTargetChanged(true)
+    }
+
+    func dropExited(info: DropInfo) {
+        onTargetChanged(false)
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: validateDrop(info: info) ? .move : .forbidden)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        let providers = info.itemProviders(for: [.plainText, .text])
+        let ok = onPerform(providers)
+        onTargetChanged(false)
+        return ok
+    }
+}
 
 private struct OptionalNoteDragModifier<Preview: View>: ViewModifier {
     let isEnabled: Bool
     let noteID: UUID
+    let onDragStarted: () -> Void
     let preview: () -> Preview
 
     @ViewBuilder
     func body(content: Content) -> some View {
         if isEnabled {
             content.onDrag {
-                NSItemProvider(object: noteID.uuidString as NSString)
+                onDragStarted()
+                return NSItemProvider(object: noteID.uuidString as NSString)
             } preview: {
                 preview()
             }
