@@ -2317,15 +2317,36 @@ final class WebViewModel: ObservableObject {
     /// 保留しておいたページジャンプがあれば、ビューアの初期化を待ってから実行する。
     /// 紙面ビューア以外に着地した場合は保留を破棄する。
     func mainWebViewDidFinishLoading() {
-        guard let page = pendingPaperJumpPage else { return }
-        let token = pendingPaperJumpToken
-        pendingPaperJumpPage = nil
-        guard token == jumpRequestToken,
-              let urlStr = webView?.url?.absoluteString,
-              AppConfig.studyPagePathKeywords.contains(where: { !$0.isEmpty && urlStr.contains($0) }) else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-            guard let self = self, self.jumpRequestToken == token else { return }
-            self.runPageJumpChain(page: page, token: token)
+        if let page = pendingPaperJumpPage {
+            let token = pendingPaperJumpToken
+            pendingPaperJumpPage = nil
+            guard token == jumpRequestToken,
+                  let urlStr = webView?.url?.absoluteString,
+                  AppConfig.studyPagePathKeywords.contains(where: { !$0.isEmpty && urlStr.contains($0) }) else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                guard let self = self, self.jumpRequestToken == token else { return }
+                self.runPageJumpChain(page: page, token: token)
+            }
+            return
+        }
+        // 開き直し（再起動時の最終ページ復元など）で紙面ビューアが #page=N 付きで
+        // 読み込まれた場合、ビューアは見開きの左ページを表示したままになることが
+        // ある（例：245だけ見ていたのに開き直すと244が見える）。ジャンプ時と
+        // 同じ位置合わせだけを走らせ、N が見える位置へ寄せる。
+        // 次ページへのクリックはしない（勝手にページを進めないため）。
+        guard let urlStr = webView?.url?.absoluteString,
+              AppConfig.studyPagePathKeywords.contains(where: { !$0.isEmpty && urlStr.contains($0) }),
+              let frag = URLComponents(string: urlStr)?.fragment,
+              let hashPage = Int(frag.replacingOccurrences(of: "page=", with: "")),
+              hashPage > 0 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            guard let self = self,
+                  self.pendingPaperJumpPage == nil,
+                  self.webView?.url?.absoluteString == urlStr else { return }
+            self.webView?.evaluateJavaScript(
+                WebScripts.verifyAndAlignPageJS(targetPage: hashPage, allowStepAdvance: false),
+                completionHandler: nil
+            )
         }
     }
 
