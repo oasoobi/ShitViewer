@@ -295,6 +295,7 @@ struct ContentView: View {
     }
 
     @State private var showLibrary = true
+    @State private var librarySelection: LibrarySidebarSelection? = .tab(.documents)
     @State private var isStandaloneWebOnly = false
     @State private var showNoteList = false
     @State private var showSettings = false
@@ -415,6 +416,7 @@ struct ContentView: View {
                 LibraryView(
                     store: store,
                     effectiveIsDark: effectiveIsDark,
+                    sidebarSelection: $librarySelection,
                     onOpenNote: { id in
                         isStandaloneWebOnly = false
                         store.select(id)
@@ -425,7 +427,7 @@ struct ContentView: View {
                         } else if mode == .overlay {
                             modeRaw = WorkspaceMode.split.rawValue
                         }
-                        withAnimation(.easeInOut(duration: 0.2)) {
+                        withAnimation(.spring(response: 0.32, dampingFraction: 0.92)) {
                             showLibrary = false
                         }
                         toolPicker.setSuspended(false)
@@ -438,7 +440,7 @@ struct ContentView: View {
                         if mode == .overlay {
                             modeRaw = WorkspaceMode.split.rawValue
                         }
-                        withAnimation(.easeInOut(duration: 0.2)) {
+                        withAnimation(.spring(response: 0.32, dampingFraction: 0.92)) {
                             showLibrary = false
                         }
                         toolPicker.setSuspended(false)
@@ -453,7 +455,7 @@ struct ContentView: View {
                         isOverlayWriting = false
                         toolPicker.setSuspended(true)
                         webModel.goHome()
-                        withAnimation(.easeInOut(duration: 0.2)) {
+                        withAnimation(.spring(response: 0.32, dampingFraction: 0.92)) {
                             showLibrary = false
                         }
                     },
@@ -461,7 +463,10 @@ struct ContentView: View {
                         showSettings = true
                     }
                 )
-                .transition(.opacity)
+                .transition(.asymmetric(
+                    insertion: .opacity.combined(with: .offset(y: 26)),
+                    removal: .opacity.combined(with: .offset(y: 16))
+                ))
             }
         }
         .ignoresSafeArea(.container, edges: .bottom)
@@ -664,7 +669,7 @@ struct ContentView: View {
                     }
                 }
                 isStandaloneWebOnly = false
-                withAnimation(.easeInOut(duration: 0.2)) {
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.90)) {
                     showLibrary = true
                 }
             } label: {
@@ -702,7 +707,9 @@ struct ContentView: View {
                             webNavigationButtons
                         } else {
                             modeSwitcher
-                            webNavigationButtons
+                            if mode != .noteOnly {
+                                webNavigationButtons
+                            }
                             noteSwitcher
                             contextualControls
                             // ⑤ 戻る・やり直す・ツールパレット（Keynote 同等 44pt カプセル）

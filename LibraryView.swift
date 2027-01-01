@@ -581,12 +581,12 @@ private struct GoodNotesFolderTile: View {
 struct LibraryView: View {
     @ObservedObject var store: NoteStore
     let effectiveIsDark: Bool
+    @Binding var sidebarSelection: LibrarySidebarSelection?
     let onOpenNote: (UUID) -> Void
     let onOpenAssignment: (UUID, AssignmentItem) -> Void
     let onOpenWebOnly: () -> Void
     let onOpenSettings: () -> Void
 
-    @State private var sidebarSelection: LibrarySidebarSelection? = .tab(.documents)
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var searchText: String = ""
     @State private var sortOrder: LibrarySortOrder = .updated
@@ -635,21 +635,10 @@ struct LibraryView: View {
     }
 
     private func setCurrentFolder(_ id: UUID?, animatedWithFlap: Bool = false) {
-        if animatedWithFlap, let fid = id {
-            openingFolderID = fid
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.13) {
-                withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
-                    sidebarSelection = .folder(fid)
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
-                    if openingFolderID == fid { openingFolderID = nil }
-                }
-            }
-        } else {
-            withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) {
-                sidebarSelection = id.map { .folder($0) } ?? .tab(.documents)
-            }
+        withAnimation(.easeOut(duration: 0.22)) {
+            sidebarSelection = id.map { .folder($0) } ?? .tab(.documents)
         }
+        openingFolderID = nil
     }
 
     private func moveNoteFromDrop(_ noteID: UUID, toFolder folderID: UUID?) {
@@ -1236,10 +1225,7 @@ struct LibraryView: View {
                 .padding(.bottom, 40)
             }
             .id(currentFolderID?.uuidString ?? activeTab.rawValue)
-            .transition(.asymmetric(
-                insertion: .opacity.combined(with: .scale(scale: 0.96)).combined(with: .offset(x: currentFolderID != nil ? 18 : -14)),
-                removal: .opacity.combined(with: .scale(scale: 0.97))
-            ))
+            .transition(.opacity.combined(with: .offset(y: 16)))
             .background(Color(uiColor: .systemBackground))
         }
     }
