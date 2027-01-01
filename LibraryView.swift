@@ -1281,79 +1281,7 @@ struct LibraryView: View {
 
                                 if activeTab != .favorites {
                                     Menu {
-                                        if activeTab == .looseLeaf {
-                                            Button {
-                                                newLooseLeafTitle = ""
-                                                newLooseLeafStyle = .grid
-                                                newLooseLeafSize = .a4
-                                                newLooseLeafLandscape = false
-                                                showNewLooseLeafSheet = true
-                                            } label: {
-                                                Label("新しいルーズリーフ…", systemImage: "note.text.badge.plus")
-                                            }
-                                            Divider()
-                                            Button {
-                                                showPackageImporter = true
-                                            } label: {
-                                                Label("独自ファイルを読み込む (.svpkg)…", systemImage: "square.and.arrow.down")
-                                            }
-                                        } else if activeTab == .pdfs {
-                                            Button {
-                                                showPDFImporter = true
-                                            } label: {
-                                                Label("PDF を読み込む…", systemImage: "doc.badge.plus")
-                                            }
-                                        } else {
-                                            Section("新しいノート") {
-                                                Button {
-                                                    let id = store.addNote(paperStyle: .grid, folderID: currentFolderID)
-                                                    onOpenNote(id)
-                                                } label: {
-                                                    Label("ノート（方眼）", systemImage: "grid")
-                                                }
-                                                Button {
-                                                    let id = store.addNote(paperStyle: .dots, folderID: currentFolderID)
-                                                    onOpenNote(id)
-                                                } label: {
-                                                    Label("ノート（ドット）", systemImage: "circle.grid.2x2")
-                                                }
-                                                Button {
-                                                    let id = store.addNote(paperStyle: .plain, folderID: currentFolderID)
-                                                    onOpenNote(id)
-                                                } label: {
-                                                    Label("ノート（無地）", systemImage: "doc")
-                                                }
-                                            }
-                                            Button {
-                                                newLooseLeafTitle = ""
-                                                newLooseLeafStyle = .grid
-                                                newLooseLeafSize = .a4
-                                                newLooseLeafLandscape = false
-                                                showNewLooseLeafSheet = true
-                                            } label: {
-                                                Label("新しいルーズリーフ…", systemImage: "note.text.badge.plus")
-                                            }
-                                            Divider()
-                                            Button {
-                                                showPDFImporter = true
-                                            } label: {
-                                                Label("PDF を読み込む…", systemImage: "doc.badge.plus")
-                                            }
-                                            Button {
-                                                showPackageImporter = true
-                                            } label: {
-                                                Label("独自ファイルを読み込む (.svpkg)…", systemImage: "square.and.arrow.down")
-                                            }
-                                            if activeTab == .documents && currentFolderID == nil {
-                                                Button {
-                                                    newFolderName = ""
-                                                    newFolderColorHex = NoteFolder.palette[store.folders.count % NoteFolder.palette.count].hex
-                                                    showNewFolderAlert = true
-                                                } label: {
-                                                    Label("新規フォルダ", systemImage: "folder.badge.plus")
-                                                }
-                                            }
-                                        }
+                                        addMenuContent
                                     } label: {
                                         Label("新規", systemImage: "plus")
                                     }
@@ -1669,6 +1597,89 @@ struct LibraryView: View {
             Button("キャンセル", role: .cancel) { deleteNoteTarget = nil }
         } message: {
             Text(deleteNoteTarget.map { "「\($0.title)」の書き込みと PDF を端末から削除します。" } ?? "")
+        }
+    }
+
+    private var nextFolderColorHex: String {
+        let palette = NoteFolder.palette
+        guard !palette.isEmpty else { return "#3B82F6" }
+        return palette[store.folders.count % palette.count].hex
+    }
+
+    @ViewBuilder
+    private var addMenuContent: some View {
+        if activeTab == .looseLeaf {
+            Button {
+                newLooseLeafTitle = ""
+                newLooseLeafStyle = .grid
+                newLooseLeafSize = .a4
+                newLooseLeafLandscape = false
+                showNewLooseLeafSheet = true
+            } label: {
+                Label("新しいルーズリーフ…", systemImage: "note.text.badge.plus")
+            }
+            Divider()
+            Button {
+                showPackageImporter = true
+            } label: {
+                Label("独自ファイルを読み込む (.svpkg)…", systemImage: "square.and.arrow.down")
+            }
+        } else if activeTab == .pdfs {
+            Button {
+                showPDFImporter = true
+            } label: {
+                Label("PDF を読み込む…", systemImage: "doc.badge.plus")
+            }
+        } else {
+            Section("新しいノート") {
+                Button {
+                    let id = store.addNote(paperStyle: .grid, folderID: currentFolderID)
+                    onOpenNote(id)
+                } label: {
+                    Label("ノート（方眼）", systemImage: "grid")
+                }
+                Button {
+                    let id = store.addNote(paperStyle: .dots, folderID: currentFolderID)
+                    onOpenNote(id)
+                } label: {
+                    Label("ノート（ドット）", systemImage: "circle.grid.2x2")
+                }
+                Button {
+                    let id = store.addNote(paperStyle: .plain, folderID: currentFolderID)
+                    onOpenNote(id)
+                } label: {
+                    Label("ノート（無地）", systemImage: "doc")
+                }
+            }
+            Button {
+                newLooseLeafTitle = ""
+                newLooseLeafStyle = .grid
+                newLooseLeafSize = .a4
+                newLooseLeafLandscape = false
+                showNewLooseLeafSheet = true
+            } label: {
+                Label("新しいルーズリーフ…", systemImage: "note.text.badge.plus")
+            }
+            Divider()
+            Button {
+                showPDFImporter = true
+            } label: {
+                Label("PDF を読み込む…", systemImage: "doc.badge.plus")
+            }
+            Button {
+                showPackageImporter = true
+            } label: {
+                Label("独自ファイルを読み込む (.svpkg)…", systemImage: "square.and.arrow.down")
+            }
+            if activeTab == .documents && currentFolderID == nil {
+                Button {
+                    newFolderName = ""
+                    newFolderColorHex = nextFolderColorHex
+                    showNewFolderAlert = true
+                } label: {
+                    Label("新規フォルダ", systemImage: "folder.badge.plus")
+                }
+            }
         }
     }
 

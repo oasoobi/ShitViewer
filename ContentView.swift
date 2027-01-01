@@ -3043,7 +3043,7 @@ struct ContentView: View {
 
 // MARK: - 共有シート（PDF 書き出し用）
 
-private struct ShareActivityView: UIViewControllerRepresentable {
+struct ShareActivityView: UIViewControllerRepresentable {
     let items: [Any]
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
