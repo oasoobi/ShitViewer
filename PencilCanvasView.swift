@@ -11,6 +11,7 @@ final class CanvasToolPicker: ObservableObject {
 
     let picker = PKToolPicker()
     @Published var isVisible: Bool = true
+    private(set) var isSuspended: Bool = false
 
     private weak var activeCanvas: PKCanvasView?
     private(set) var isDarkInkMode: Bool = false
@@ -40,6 +41,13 @@ final class CanvasToolPicker: ObservableObject {
         canvas.overrideUserInterfaceStyle = style
         picker.addObserver(canvas)
         canvas.tool = picker.selectedTool
+        if isSuspended {
+            picker.setVisible(false, forFirstResponder: canvas)
+            if canvas.isFirstResponder {
+                canvas.resignFirstResponder()
+            }
+            return
+        }
         refresh()
     }
 
@@ -55,8 +63,22 @@ final class CanvasToolPicker: ObservableObject {
 
     func yieldForWebInput() {
         guard let canvas = activeCanvas else { return }
+        picker.setVisible(false, forFirstResponder: canvas)
         if canvas.isFirstResponder {
             canvas.resignFirstResponder()
+        }
+    }
+
+    func setSuspended(_ suspended: Bool) {
+        isSuspended = suspended
+        guard let canvas = activeCanvas else { return }
+        if suspended {
+            picker.setVisible(false, forFirstResponder: canvas)
+            if canvas.isFirstResponder {
+                canvas.resignFirstResponder()
+            }
+        } else {
+            refresh()
         }
     }
 
@@ -75,7 +97,7 @@ final class CanvasToolPicker: ObservableObject {
     /// ウィンドウへのアタッチ後や状態変化後に setVisible + becomeFirstResponder をやり直す
     func refresh() {
         guard let canvas = activeCanvas else { return }
-        guard canvas.window != nil, canvas.isUserInteractionEnabled else {
+        guard !isSuspended, canvas.window != nil, canvas.isUserInteractionEnabled else {
             picker.setVisible(false, forFirstResponder: canvas)
             if canvas.isFirstResponder {
                 canvas.resignFirstResponder()

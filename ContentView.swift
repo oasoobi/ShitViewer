@@ -428,6 +428,7 @@ struct ContentView: View {
                         withAnimation(.easeInOut(duration: 0.2)) {
                             showLibrary = false
                         }
+                        toolPicker.setSuspended(false)
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
                             toolPicker.refresh()
                         }
@@ -440,6 +441,7 @@ struct ContentView: View {
                         withAnimation(.easeInOut(duration: 0.2)) {
                             showLibrary = false
                         }
+                        toolPicker.setSuspended(false)
                         jumpToAssignmentItem(item, parentNoteID: noteID, openInScratchpad: true)
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
                             toolPicker.refresh()
@@ -449,7 +451,7 @@ struct ContentView: View {
                         isStandaloneWebOnly = true
                         modeRaw = WorkspaceMode.overlay.rawValue
                         isOverlayWriting = false
-                        toolPicker.yieldForWebInput()
+                        toolPicker.setSuspended(true)
                         webModel.goHome()
                         withAnimation(.easeInOut(duration: 0.2)) {
                             showLibrary = false
@@ -466,7 +468,7 @@ struct ContentView: View {
         .background(effectiveIsDark ? svpKeynoteDarkBg : Color(uiColor: .systemBackground))
         .onAppear {
             if showLibrary {
-                toolPicker.yieldForWebInput()
+                toolPicker.setSuspended(true)
             }
         }
         .onChange(of: showLibrary) { isLib in
@@ -475,7 +477,9 @@ struct ContentView: View {
                 if let id = store.selectedNoteID {
                     store.invalidateThumbnail(for: id)
                 }
-                toolPicker.yieldForWebInput()
+                toolPicker.setSuspended(true)
+            } else {
+                toolPicker.setSuspended(isStandaloneWebOnly)
             }
         }
         .onChange(of: settings.drawWithFinger) { allowFinger in

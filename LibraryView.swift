@@ -257,7 +257,7 @@ private struct NotebookCoverView: View {
                             VStack {
                                 Spacer()
                                 HStack(spacing: 3) {
-                                    Image(systemName: note.paperStyle == .grid ? "square.grid.2x2" : (note.paperStyle == .dots ? "circle.grid.2x2" : "line.3.horizontal"))
+                                    Image(systemName: note.paperStyle == .grid ? "grid" : (note.paperStyle == .dots ? "circle.grid.2x2" : "line.3.horizontal"))
                                         .font(.system(size: max(6.5, w * 0.056), weight: .medium))
                                     Text(note.paperStyle.title)
                                         .font(.system(size: max(6.5, w * 0.056), weight: .medium))
@@ -958,7 +958,7 @@ struct LibraryView: View {
                                         Label("指でも描画", systemImage: "hand.draw")
                                     }
                                 } label: {
-                                    Label("用紙", systemImage: "square.grid.3x3")
+                                    Label("用紙", systemImage: "doc.plaintext")
                                 }
 
                                 Button(role: .destructive) {
@@ -966,6 +966,7 @@ struct LibraryView: View {
                                 } label: {
                                     Label("全消去", systemImage: "trash")
                                 }
+                                .disabled(!whiteboardController.hasContent)
                             }
                         } else if activeTab != .assignments {
                             ToolbarItemGroup(placement: .primaryAction) {
@@ -1002,13 +1003,13 @@ struct LibraryView: View {
                                             let id = store.addNote(paperStyle: .grid, folderID: currentFolderID)
                                             onOpenNote(id)
                                         } label: {
-                                            Label("ノート（方眼）", systemImage: "square.grid.3x3")
+                                            Label("ノート（方眼）", systemImage: "grid")
                                         }
                                         Button {
                                             let id = store.addNote(paperStyle: .dots, folderID: currentFolderID)
                                             onOpenNote(id)
                                         } label: {
-                                            Label("ノート（ドット）", systemImage: "circle.grid.3x3")
+                                            Label("ノート（ドット）", systemImage: "circle.grid.2x2")
                                         }
                                         Button {
                                             let id = store.addNote(paperStyle: .plain, folderID: currentFolderID)
@@ -2025,34 +2026,72 @@ private struct OptionalSearchableModifier: ViewModifier {
 final class WhiteboardController: ObservableObject {
     @Published var canUndo = false
     @Published var canRedo = false
+    @Published var hasContent = false
     var drawing = PKDrawing()
     weak var canvasView: PKCanvasView?
 
+    private var undoStack: [PKDrawing] = []
+    private var redoStack: [PKDrawing] = []
+    private var isApplyingProgrammatic = false
+    private let maxHistory = 60
+
+    func recordChange(_ newDrawing: PKDrawing) {
+        if isApplyingProgrammatic {
+            drawing = newDrawing
+            updateUndoState()
+            return
+        }
+        guard newDrawing.dataRepresentation() != drawing.dataRepresentation() else {
+            return
+        }
+        undoStack.append(drawing)
+        if undoStack.count > maxHistory {
+            undoStack.removeFirst(undoStack.count - maxHistory)
+        }
+        redoStack.removeAll()
+        drawing = newDrawing
+        updateUndoState()
+    }
+
     func updateUndoState() {
-        let um = canvasView?.undoManager
-        let nu = um?.canUndo ?? false
-        let nr = um?.canRedo ?? false
+        let nu = !undoStack.isEmpty
+        let nr = !redoStack.isEmpty
+        let hc = !drawing.strokes.isEmpty
         if canUndo != nu { canUndo = nu }
         if canRedo != nr { canRedo = nr }
+        if hasContent != hc { hasContent = hc }
     }
 
     func undo() {
-        canvasView?.undoManager?.undo()
-        if let d = canvasView?.drawing { drawing = d }
-        updateUndoState()
+        guard let previous = undoStack.popLast() else { return }
+        redoStack.append(drawing)
+        apply(previous)
     }
 
     func redo() {
-        canvasView?.undoManager?.redo()
-        if let d = canvasView?.drawing { drawing = d }
-        updateUndoState()
+        guard let next = redoStack.popLast() else { return }
+        undoStack.append(drawing)
+        apply(next)
     }
 
     func clear() {
-        drawing = PKDrawing()
-        guard let canvas = canvasView else { return }
-        canvas.drawing = PKDrawing()
+        guard !drawing.strokes.isEmpty else { return }
+        undoStack.append(drawing)
+        if undoStack.count > maxHistory {
+            undoStack.removeFirst(undoStack.count - maxHistory)
+        }
+        redoStack.removeAll()
+        apply(PKDrawing())
+    }
+
+    private func apply(_ target: PKDrawing) {
+        isApplyingProgrammatic = true
+        drawing = target
+        canvasView?.drawing = target
         updateUndoState()
+        DispatchQueue.main.async {
+            self.isApplyingProgrammatic = false
+        }
     }
 }
 
@@ -2190,9 +2229,9 @@ private struct WhiteboardPKCanvas: UIViewRepresentable {
         }
 
         func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
-            controller.drawing = canvasView.drawing
+            let latest = canvasView.drawing
             DispatchQueue.main.async {
-                self.controller.updateUndoState()
+                self.controller.recordChange(latest)
             }
         }
     }
