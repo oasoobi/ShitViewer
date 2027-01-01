@@ -694,26 +694,9 @@ struct ContentView: View {
                 SVPGlassContainer(spacing: 12) {
                     HStack(spacing: 12) {
                         if isStandaloneWebOnly {
-                            HStack(spacing: 5) {
-                                Image(systemName: "book.closed.fill")
-                                    .font(.caption.weight(.bold))
-                                Text("教材")
-                                    .font(.subheadline.weight(.semibold))
-                            }
-                            .foregroundColor(.accentColor)
-                            .padding(.horizontal, 12)
-                            .frame(height: 44)
-                            .svpGlassCapsule()
-
                             webNavigationButtons
                         } else {
-                            modeSwitcher
-                            if mode != .noteOnly {
-                                webNavigationButtons
-                            }
-                            noteSwitcher
-                            contextualControls
-                            // ⑤ 戻る・やり直す・ツールパレット（Keynote 同等 44pt カプセル）
+                            // 1: 元に戻す・やり直す・ツールパレット
                             HStack(spacing: 2) {
                                 iconButton(systemImage: "arrow.uturn.backward", label: "元に戻す") {
                                     activeController.undo()
@@ -731,6 +714,20 @@ struct ContentView: View {
                             .padding(.horizontal, 6)
                             .frame(height: 44)
                             .svpGlassCapsule()
+
+                            // 2: 全コピー / 範囲選択 / 共有 / ノート
+                            contextualControls
+
+                            // 3: Web ナビゲーション（ノートのみ中は非表示）
+                            if mode != .noteOnly {
+                                webNavigationButtons
+                            }
+
+                            // 4: ノート切替
+                            noteSwitcher
+
+                            // 5: モード切替
+                            modeSwitcher
                         }
                     }
                     .padding(.horizontal, 12)
@@ -1349,20 +1346,55 @@ struct ContentView: View {
                     let showBottomNoteBar = hasPDF || hasReturnTarget
                     let noteBottomBarHeight: CGFloat = showBottomNoteBar ? (62 + bottomInset) : 0
                     let adjustedNoteFrame = noteFrame
-                    let canvasIdentity = "\(note.id.uuidString)-\(note.pdfDisplayMode.rawValue)-\(note.pdfDisplayMode == .paged ? note.pdfCurrentPage : -1)"
+                    let restrictedSheet: CGRect? = {
+                        guard !hasPDF, let ratioSize = note.paperSize?.aspectSize else { return nil }
+                        let topPad: CGFloat = (noteFrame.minY <= 1 ? topToolbarHeight : 0) + 14
+                        let bottomPad: CGFloat = noteBottomBarHeight + 18
+                        let sidePad: CGFloat = 18
+                        let availW = max(adjustedNoteFrame.width - sidePad * 2, 120)
+                        let availH = max(adjustedNoteFrame.height - topPad - bottomPad, 120)
+                        let scale = min(availW / ratioSize.width, availH / ratioSize.height)
+                        let sheetW = max(floor(ratioSize.width * scale), 100)
+                        let sheetH = max(floor(ratioSize.height * scale), 100)
+                        let sheetX = adjustedNoteFrame.minX + (adjustedNoteFrame.width - sheetW) / 2
+                        let sheetY = adjustedNoteFrame.minY + topPad + (availH - sheetH) / 2
+                        return CGRect(x: sheetX, y: sheetY, width: sheetW, height: sheetH)
+                    }()
+                    let canvasRect = restrictedSheet ?? adjustedNoteFrame
+                    let canvasIdentity = "\(note.id.uuidString)-\(note.pdfDisplayMode.rawValue)-\(note.pdfDisplayMode == .paged ? note.pdfCurrentPage : -1)-\(note.paperSize?.rawValue ?? "u")"
+
+                    if restrictedSheet != nil {
+                        (effectiveIsDark ? Color(white: 0.08) : Color(white: 0.91))
+                            .frame(width: max(adjustedNoteFrame.width, 1), height: max(adjustedNoteFrame.height, 1))
+                            .position(x: adjustedNoteFrame.midX, y: adjustedNoteFrame.midY)
+                            .overlay(alignment: .bottomTrailing) {
+                                if let sizeLabel = note.paperSize?.title {
+                                    Text(sizeLabel)
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundColor(.secondary)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(.ultraThinMaterial, in: Capsule())
+                                        .padding(.trailing, 12)
+                                        .padding(.bottom, noteBottomBarHeight + 10)
+                                }
+                            }
+                            .allowsHitTesting(false)
+                    }
+
                     NoteCanvasRepresentable(
                         noteID: note.id,
                         initialDrawing: store.activeNoteDrawing(for: note),
                         paperStyle: note.paperStyle,
                         isDarkPaper: effectiveIsDark && !note.hasPDF,
-                        canvasHeight: note.canvasHeight,
+                        canvasHeight: restrictedSheet?.height ?? note.canvasHeight,
                         screenshot: store.screenshots[note.id],
                         pdfDocument: store.pdfDocuments[note.id],
                         pdfDisplayMode: note.pdfDisplayMode,
                         pdfCurrentPage: note.pdfCurrentPage,
                         pdfCanonicalWidth: note.pdfCanonicalWidth,
                         drawingPolicy: currentDrawingPolicy,
-                        topContentInset: noteFrame.minY <= 1 ? topToolbarHeight : 0,
+                        topContentInset: (restrictedSheet == nil && noteFrame.minY <= 1) ? topToolbarHeight : 0,
                         isTransformMode: isTransformMode,
                         pasteRequestToken: pasteRequestToken,
                         controller: splitCanvas,
@@ -1380,8 +1412,14 @@ struct ContentView: View {
                         }
                     )
                     .id(canvasIdentity)
-                    .frame(width: max(adjustedNoteFrame.width, 1), height: max(adjustedNoteFrame.height, 1))
-                    .position(x: adjustedNoteFrame.midX, y: adjustedNoteFrame.midY)
+                    .frame(width: max(canvasRect.width, 1), height: max(canvasRect.height, 1))
+                    .clipShape(RoundedRectangle(cornerRadius: restrictedSheet != nil ? 4 : 0, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: restrictedSheet != nil ? 4 : 0, style: .continuous)
+                            .stroke(effectiveIsDark ? Color.white.opacity(0.14) : Color.black.opacity(0.12), lineWidth: restrictedSheet != nil ? 0.75 : 0)
+                    )
+                    .shadow(color: .black.opacity(restrictedSheet != nil ? (effectiveIsDark ? 0.35 : 0.14) : 0), radius: restrictedSheet != nil ? 12 : 0, x: 0, y: restrictedSheet != nil ? 4 : 0)
+                    .position(x: canvasRect.midX, y: canvasRect.midY)
                     .onChange(of: canvasIdentity) { _ in
                         if pendingPasteAfterSwitch {
                             pendingPasteAfterSwitch = false

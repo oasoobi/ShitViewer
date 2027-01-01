@@ -608,6 +608,11 @@ struct LibraryView: View {
     @State private var showPDFImporter = false
     @State private var pdfImportError: String? = nil
 
+    @State private var showNewLooseLeafSheet = false
+    @State private var newLooseLeafTitle: String = ""
+    @State private var newLooseLeafStyle: PaperStyle = .grid
+    @State private var newLooseLeafSize: LooseLeafPaperSize = .a4
+
     @State private var showNewFolderAlert = false
     @State private var newFolderName: String = ""
     @State private var newFolderColorHex: String = "#3B82F6"
@@ -1007,25 +1012,13 @@ struct LibraryView: View {
                                             Label("ノート（無地）", systemImage: "doc")
                                         }
                                     }
-                                    Section("新しいルーズリーフ") {
-                                        Button {
-                                            let id = store.addLooseLeaf(paperStyle: .grid, folderID: currentFolderID)
-                                            onOpenNote(id)
-                                        } label: {
-                                            Label("ルーズリーフ（方眼）", systemImage: "note.text")
-                                        }
-                                        Button {
-                                            let id = store.addLooseLeaf(paperStyle: .dots, folderID: currentFolderID)
-                                            onOpenNote(id)
-                                        } label: {
-                                            Label("ルーズリーフ（ドット）", systemImage: "note.text")
-                                        }
-                                        Button {
-                                            let id = store.addLooseLeaf(paperStyle: .plain, folderID: currentFolderID)
-                                            onOpenNote(id)
-                                        } label: {
-                                            Label("ルーズリーフ（無地）", systemImage: "note.text")
-                                        }
+                                    Button {
+                                        newLooseLeafTitle = ""
+                                        newLooseLeafStyle = .grid
+                                        newLooseLeafSize = .a4
+                                        showNewLooseLeafSheet = true
+                                    } label: {
+                                        Label("新しいルーズリーフ…", systemImage: "note.text.badge.plus")
                                     }
                                     Divider()
                                     Button {
@@ -1075,6 +1068,62 @@ struct LibraryView: View {
             if let fid = currentFolderID, !folders.contains(where: { $0.id == fid }) {
                 setCurrentFolder(nil)
             }
+        }
+        .sheet(isPresented: $showNewLooseLeafSheet) {
+            NavigationStack {
+                Form {
+                    Section("タイトル（任意）") {
+                        TextField("例: 計算用紙 / テスト演習", text: $newLooseLeafTitle)
+                    }
+                    Section {
+                        Picker("用紙サイズ", selection: $newLooseLeafSize) {
+                            ForEach(LooseLeafPaperSize.allCases) { sz in
+                                Text(sz.title).tag(sz)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        Text(newLooseLeafSize.dimensionText)
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    } header: {
+                        Text("サイズ制限")
+                    } footer: {
+                        Text(newLooseLeafSize == .unlimited
+                            ? "通常のノートと同じく、縦方向へ自由に書き広げられます。"
+                            : "\(newLooseLeafSize.title) の用紙枠内だけに描けるように固定されます。")
+                    }
+                    Section("罫線") {
+                        Picker("罫線", selection: $newLooseLeafStyle) {
+                            ForEach(PaperStyle.allCases) { style in
+                                Text(style.title).tag(style)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                    }
+                }
+                .navigationTitle("新しいルーズリーフ")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("キャンセル") {
+                            showNewLooseLeafSheet = false
+                        }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("作成") {
+                            let id = store.addLooseLeaf(
+                                title: newLooseLeafTitle,
+                                paperStyle: newLooseLeafStyle,
+                                paperSize: newLooseLeafSize,
+                                folderID: currentFolderID
+                            )
+                            showNewLooseLeafSheet = false
+                            onOpenNote(id)
+                        }
+                    }
+                }
+            }
+            .presentationDetents([.medium])
         }
         .fileImporter(
             isPresented: $showPDFImporter,
@@ -1204,12 +1253,16 @@ struct LibraryView: View {
                     .padding(.top, 12)
                     .padding(.bottom, 40)
             }
-            .background(Color(uiColor: .systemGroupedBackground))
+            .background(Color(uiColor: .systemBackground))
         } else if isListMode && !(visibleFolders.isEmpty && visibleNotes.isEmpty) {
             nativeDocumentsList
         } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
+                    if activeTab == .documents && currentFolderID != nil {
+                        parentFolderDropBanner
+                    }
+
                     if activeTab == .documents && currentFolderID == nil && searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         undoneAssignmentsStrip
                     }
@@ -1228,6 +1281,39 @@ struct LibraryView: View {
             .transition(.opacity.combined(with: .offset(y: 16)))
             .background(Color(uiColor: .systemBackground))
         }
+    }
+
+    // MARK: フォルダ内からルートへ戻すドロップ領域
+
+    private var parentFolderDropBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: dropTargetRoot ? "arrow.up.folder.fill" : "arrow.up.to.line")
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(dropTargetRoot ? .white : .secondary)
+            Text(dropTargetRoot ? "ここで離すと「書類（ルート）」へ移動します" : "「書類（ルート）」へ戻すにはここへドロップ")
+                .font(.subheadline.weight(dropTargetRoot ? .semibold : .regular))
+                .foregroundColor(dropTargetRoot ? .white : .secondary)
+            Spacer()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(dropTargetRoot ? Color.accentColor : Color(uiColor: .secondarySystemFill).opacity(0.65))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(
+                    dropTargetRoot ? Color.accentColor : Color.secondary.opacity(0.28),
+                    style: StrokeStyle(lineWidth: dropTargetRoot ? 2 : 1, dash: dropTargetRoot ? [] : [5, 4])
+                )
+        )
+        .contentShape(Rectangle())
+        .onDrop(
+            of: [.plainText, .text],
+            delegate: makeFolderDropDelegate(folderID: nil)
+        )
+        .animation(.easeOut(duration: 0.16), value: dropTargetRoot)
     }
 
     // MARK: 未完了の課題ストリップ（書類ルート最上部）
@@ -1798,7 +1884,7 @@ struct LibraryView: View {
                 Label("表紙の色を変更", systemImage: "paintpalette")
             }
         }
-        if !store.folders.isEmpty && !note.isScratchpad {
+        if !store.folders.isEmpty && note.returnNoteID == nil {
             Menu {
                 Button {
                     store.moveNote(note.id, to: nil)
@@ -1870,8 +1956,10 @@ struct LibraryView: View {
                 .padding(.top, 4)
             } else if activeTab == .looseLeaf && searchText.isEmpty {
                 Button {
-                    let id = store.addLooseLeaf(paperStyle: .grid, folderID: currentFolderID)
-                    onOpenNote(id)
+                    newLooseLeafTitle = ""
+                    newLooseLeafStyle = .grid
+                    newLooseLeafSize = .a4
+                    showNewLooseLeafSheet = true
                 } label: {
                     Label("新規ルーズリーフ", systemImage: "plus")
                 }
@@ -2013,6 +2101,7 @@ final class WhiteboardController: ObservableObject {
     @Published var canUndo = false
     @Published var canRedo = false
     @Published var hasContent = false
+    @Published var drawingRevision: Int = 0
     var drawing = PKDrawing()
     weak var canvasView: PKCanvasView?
 
@@ -2022,27 +2111,24 @@ final class WhiteboardController: ObservableObject {
     private let maxHistory = 60
 
     func recordChange(_ newDrawing: PKDrawing) {
-        if isApplyingProgrammatic {
-            drawing = newDrawing
-            updateUndoState()
+        guard !isApplyingProgrammatic else { return }
+        if newDrawing.strokes.count == drawing.strokes.count &&
+            newDrawing.dataRepresentation() == drawing.dataRepresentation() {
             return
         }
-        guard newDrawing.dataRepresentation() != drawing.dataRepresentation() else {
-            return
-        }
-        undoStack.append(drawing)
+        undoStack.append(PKDrawing(strokes: drawing.strokes))
         if undoStack.count > maxHistory {
             undoStack.removeFirst(undoStack.count - maxHistory)
         }
         redoStack.removeAll()
-        drawing = newDrawing
+        drawing = PKDrawing(strokes: newDrawing.strokes)
         updateUndoState()
     }
 
     func updateUndoState() {
         let nu = !undoStack.isEmpty
         let nr = !redoStack.isEmpty
-        let hc = !drawing.strokes.isEmpty
+        let hc = !(canvasView?.drawing.strokes.isEmpty ?? true) || !drawing.strokes.isEmpty
         if canUndo != nu { canUndo = nu }
         if canRedo != nr { canRedo = nr }
         if hasContent != hc { hasContent = hc }
@@ -2050,32 +2136,42 @@ final class WhiteboardController: ObservableObject {
 
     func undo() {
         guard let previous = undoStack.popLast() else { return }
-        redoStack.append(drawing)
+        let current = canvasView?.drawing ?? drawing
+        redoStack.append(PKDrawing(strokes: current.strokes))
         apply(previous)
     }
 
     func redo() {
         guard let next = redoStack.popLast() else { return }
-        undoStack.append(drawing)
+        let current = canvasView?.drawing ?? drawing
+        undoStack.append(PKDrawing(strokes: current.strokes))
         apply(next)
     }
 
     func clear() {
-        guard !drawing.strokes.isEmpty else { return }
-        undoStack.append(drawing)
-        if undoStack.count > maxHistory {
-            undoStack.removeFirst(undoStack.count - maxHistory)
+        let current = canvasView?.drawing ?? drawing
+        if !current.strokes.isEmpty {
+            undoStack.append(PKDrawing(strokes: current.strokes))
+            if undoStack.count > maxHistory {
+                undoStack.removeFirst(undoStack.count - maxHistory)
+            }
+            redoStack.removeAll()
         }
-        redoStack.removeAll()
         apply(PKDrawing())
     }
 
     private func apply(_ target: PKDrawing) {
+        let copy = PKDrawing(strokes: target.strokes)
         isApplyingProgrammatic = true
-        drawing = target
-        canvasView?.drawing = target
+        drawing = copy
+        drawingRevision &+= 1
+        if let canvas = canvasView {
+            canvas.drawing = PKDrawing(strokes: copy.strokes)
+            canvas.undoManager?.removeAllActions()
+            canvas.setNeedsDisplay()
+        }
         updateUndoState()
-        DispatchQueue.main.async {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
             self.isApplyingProgrammatic = false
         }
     }
@@ -2182,6 +2278,13 @@ private struct WhiteboardPKCanvas: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: PKCanvasView, context: Context) {
+        controller.canvasView = uiView
+        if context.coordinator.lastSyncedRevision != controller.drawingRevision {
+            context.coordinator.lastSyncedRevision = controller.drawingRevision
+            uiView.drawing = PKDrawing(strokes: controller.drawing.strokes)
+            uiView.undoManager?.removeAllActions()
+            uiView.setNeedsDisplay()
+        }
         let targetPolicy: PKCanvasViewDrawingPolicy = allowFingerDrawing ? .anyInput : .pencilOnly
         if uiView.drawingPolicy != targetPolicy {
             uiView.drawingPolicy = targetPolicy
@@ -2209,13 +2312,15 @@ private struct WhiteboardPKCanvas: UIViewRepresentable {
     final class Coordinator: NSObject, PKCanvasViewDelegate {
         let controller: WhiteboardController
         var toolPicker: PKToolPicker?
+        var lastSyncedRevision: Int = 0
 
         init(controller: WhiteboardController) {
             self.controller = controller
+            self.lastSyncedRevision = controller.drawingRevision
         }
 
         func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
-            let latest = canvasView.drawing
+            let latest = PKDrawing(strokes: canvasView.drawing.strokes)
             DispatchQueue.main.async {
                 self.controller.recordChange(latest)
             }

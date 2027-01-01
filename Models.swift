@@ -49,6 +49,49 @@ enum PaperStyle: String, CaseIterable, Identifiable, Codable {
     }
 }
 
+// MARK: - ルーズリーフの用紙サイズ制限
+
+enum LooseLeafPaperSize: String, CaseIterable, Identifiable, Codable {
+    case a4
+    case b5
+    case a5
+    case b4
+    case unlimited
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .a4: return "A4"
+        case .b5: return "B5"
+        case .a5: return "A5"
+        case .b4: return "B4"
+        case .unlimited: return "無制限"
+        }
+    }
+
+    var dimensionText: String {
+        switch self {
+        case .a4: return "210 × 297 mm"
+        case .b5: return "182 × 257 mm"
+        case .a5: return "148 × 210 mm"
+        case .b4: return "257 × 364 mm"
+        case .unlimited: return "縦スクロール自由"
+        }
+    }
+
+    /// 縦向き基準の比率用サイズ（nil = 無制限）
+    var aspectSize: CGSize? {
+        switch self {
+        case .a4: return CGSize(width: 794, height: 1123)
+        case .b5: return CGSize(width: 688, height: 971)
+        case .a5: return CGSize(width: 559, height: 794)
+        case .b4: return CGSize(width: 971, height: 1376)
+        case .unlimited: return nil
+        }
+    }
+}
+
 enum PDFDisplayMode: String, CaseIterable, Identifiable, Codable {
     case continuous
     case paged
@@ -220,6 +263,8 @@ struct NoteItem: Identifiable, Codable, Equatable {
     var coverColorHex: String?
     /// 単体で作成されたルーズリーフかどうか（nil = 従来の戻り先付き判定）
     var isStandaloneLooseLeaf: Bool?
+    /// ルーズリーフの用紙サイズ制限（nil = 無制限）
+    var paperSize: LooseLeafPaperSize?
 
     var hasPDF: Bool {
         pdfFileName != nil && pdfPageCount > 0
@@ -250,7 +295,8 @@ struct NoteItem: Identifiable, Codable, Equatable {
         folderID: UUID? = nil,
         isPinned: Bool = false,
         coverColorHex: String? = nil,
-        isStandaloneLooseLeaf: Bool? = nil
+        isStandaloneLooseLeaf: Bool? = nil,
+        paperSize: LooseLeafPaperSize? = nil
     ) {
         self.id = id
         self.title = title
@@ -273,6 +319,7 @@ struct NoteItem: Identifiable, Codable, Equatable {
         self.isPinned = isPinned
         self.coverColorHex = coverColorHex
         self.isStandaloneLooseLeaf = isStandaloneLooseLeaf
+        self.paperSize = paperSize
     }
 
     init(from decoder: Decoder) throws {
@@ -298,6 +345,7 @@ struct NoteItem: Identifiable, Codable, Equatable {
         isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
         coverColorHex = try c.decodeIfPresent(String.self, forKey: .coverColorHex)
         isStandaloneLooseLeaf = try c.decodeIfPresent(Bool.self, forKey: .isStandaloneLooseLeaf)
+        paperSize = try c.decodeIfPresent(LooseLeafPaperSize.self, forKey: .paperSize)
     }
 }
 
@@ -404,6 +452,7 @@ final class NoteStore: ObservableObject {
     func addLooseLeaf(
         title: String? = nil,
         paperStyle: PaperStyle = .grid,
+        paperSize: LooseLeafPaperSize = .a4,
         folderID: UUID? = nil
     ) -> UUID {
         flush()
@@ -420,8 +469,10 @@ final class NoteStore: ObservableObject {
         let note = NoteItem(
             title: name,
             paperStyle: paperStyle,
+            canvasHeight: paperSize.aspectSize?.height ?? NoteItem.defaultCanvasHeight,
             folderID: folderID,
-            isStandaloneLooseLeaf: true
+            isStandaloneLooseLeaf: true,
+            paperSize: paperSize
         )
         notes.append(note)
         splitDrawings[note.id] = PKDrawing()
