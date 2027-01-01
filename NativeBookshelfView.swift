@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-// MARK: - iPadOS 26 Liquid Glass ネイティブ本棚
+// MARK: - iPadOS 26 Liquid Glass ネイティブ本棚（一覧表示専用・ミニマル構成）
 
 struct NativeBookshelfView: View {
     @ObservedObject var webModel: WebViewModel
@@ -17,13 +17,15 @@ struct NativeBookshelfView: View {
     }
 
     var body: some View {
-        ZStack(alignment: .bottom) {
+        ZStack {
             (isDark ? darkBg : lightBg)
                 .ignoresSafeArea()
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    headerControls
+                VStack(alignment: .leading, spacing: 22) {
+                    if webModel.bookshelfFilters.count > 1 {
+                        filterChips
+                    }
 
                     if webModel.bookshelfBooks.isEmpty {
                         emptyOrLoadingView
@@ -36,13 +38,8 @@ struct NativeBookshelfView: View {
                     }
                 }
                 .padding(.horizontal, 26)
-                .padding(.top, topInset + 14)
-                .padding(.bottom, webModel.bookshelfFooterItems.isEmpty ? 36 : 112)
-            }
-
-            if !webModel.bookshelfFooterItems.isEmpty {
-                floatingDock
-                    .padding(.bottom, 18)
+                .padding(.top, topInset + 16)
+                .padding(.bottom, 40)
             }
         }
         .onAppear {
@@ -50,90 +47,31 @@ struct NativeBookshelfView: View {
         }
     }
 
-    // MARK: 上部ネイティブ Liquid Glass フィルタ・操作バー
+    // MARK: フィルタチップのみ（Liquid Glass）
 
-    private var headerControls: some View {
-        SVPGlassContainer(spacing: 10) {
-            HStack(spacing: 10) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(webModel.bookshelfFilters) { filter in
-                            Button {
-                                webModel.clickBookshelfFilter(index: filter.id)
-                            } label: {
-                                Text(filter.title)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundColor(filter.isSelected ? .white : .primary)
-                                    .padding(.horizontal, 16)
-                                    .frame(height: 38)
-                                    .svpGlassCapsule(
-                                        tint: filter.isSelected ? accentBlue : nil,
-                                        interactive: true
-                                    )
-                                    .contentShape(Capsule())
-                            }
-                            .buttonStyle(SVPTapButtonStyle())
-                        }
-
-                        if webModel.bookshelfHasAddShelf {
-                            Button {
-                                webModel.clickBookshelfAddShelf()
-                            } label: {
-                                Image(systemName: "plus")
-                                    .font(.subheadline.weight(.bold))
-                                    .foregroundColor(.primary)
-                                    .frame(width: 38, height: 38)
-                                    .svpGlassCircle(interactive: true)
-                            }
-                            .buttonStyle(SVPTapButtonStyle())
-                            .accessibilityLabel("My本棚を追加")
-                        }
-                    }
-                    .padding(.vertical, 2)
-                }
-
-                Spacer(minLength: 4)
-
-                HStack(spacing: 6) {
-                    if webModel.bookshelfHasSort {
+    private var filterChips: some View {
+        SVPGlassContainer(spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(webModel.bookshelfFilters) { filter in
                         Button {
-                            webModel.clickBookshelfSort()
+                            webModel.clickBookshelfFilter(index: filter.id)
                         } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "arrow.up.arrow.down")
-                                    .font(.caption.weight(.semibold))
-                                Text("並べ替え")
-                                    .font(.caption.weight(.semibold))
-                                    .lineLimit(1)
-                            }
-                            .foregroundColor(.primary)
-                            .padding(.horizontal, 12)
-                            .frame(height: 38)
-                            .svpGlassCapsule(interactive: true)
+                            Text(filter.title)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundColor(filter.isSelected ? .white : .primary)
+                                .padding(.horizontal, 16)
+                                .frame(height: 36)
+                                .svpGlassCapsule(
+                                    tint: filter.isSelected ? accentBlue : nil,
+                                    interactive: true
+                                )
+                                .contentShape(Capsule())
                         }
                         .buttonStyle(SVPTapButtonStyle())
                     }
-
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.18)) {
-                            webModel.showWebBookshelfFallback = true
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "globe")
-                                .font(.caption.weight(.semibold))
-                            Text("Web表示")
-                                .font(.caption.weight(.semibold))
-                                .lineLimit(1)
-                        }
-                        .foregroundColor(.secondary)
-                        .padding(.horizontal, 12)
-                        .frame(height: 38)
-                        .svpGlassCapsule(interactive: true)
-                    }
-                    .buttonStyle(SVPTapButtonStyle())
-                    .accessibilityLabel("Web 元の表示に切替")
                 }
+                .padding(.vertical, 2)
             }
         }
     }
@@ -153,7 +91,6 @@ struct NativeBookshelfView: View {
                     let r = max(8, w * 0.052)
 
                     ZStack(alignment: .leading) {
-                        // 右側に少し覗く紙の束
                         RoundedRectangle(cornerRadius: r, style: .continuous)
                             .fill(isDark ? Color(white: 0.25) : Color(white: 0.92))
                             .overlay(
@@ -163,7 +100,6 @@ struct NativeBookshelfView: View {
                             .frame(width: max(w - 2, 1), height: max(h - 4, 1))
                             .offset(x: 4, y: 2)
 
-                        // 表紙画像本体（ダークモードでも反転しない）
                         Group {
                             if let cover = cover {
                                 Image(uiImage: cover)
@@ -188,7 +124,6 @@ struct NativeBookshelfView: View {
                         .frame(width: max(w - 4, 1), height: h)
                         .clipShape(RoundedRectangle(cornerRadius: r, style: .continuous))
                         .overlay(alignment: .leading) {
-                            // 左側のうっすら背表紙ハイライト
                             LinearGradient(
                                 colors: [Color.black.opacity(0.14), Color.white.opacity(0.06), Color.clear],
                                 startPoint: .leading,
@@ -223,48 +158,6 @@ struct NativeBookshelfView: View {
         .buttonStyle(SVPTapButtonStyle())
     }
 
-    // MARK: 下部フローティング Liquid Glass ドック
-
-    private var floatingDock: some View {
-        SVPGlassContainer(spacing: 8) {
-            HStack(spacing: 4) {
-                ForEach(webModel.bookshelfFooterItems) { item in
-                    Button {
-                        webModel.clickBookshelfFooter(index: item.id)
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: footerSymbol(for: item.title))
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundColor(accentBlue)
-                            Text(item.title)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundColor(.primary)
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-                        .padding(.horizontal, 14)
-                        .frame(height: 42)
-                        .contentShape(Capsule())
-                    }
-                    .buttonStyle(SVPTapButtonStyle())
-                }
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .svpGlassCapsule(interactive: true)
-            .shadow(color: Color.black.opacity(isDark ? 0.36 : 0.12), radius: 14, x: 0, y: 6)
-        }
-        .padding(.horizontal, 16)
-    }
-
-    private func footerSymbol(for title: String) -> String {
-        if title.contains("演習") { return "pencil.and.list.clipboard" }
-        if title.contains("宿題") { return "tray.full" }
-        if title.contains("管理") { return "books.vertical" }
-        if title.contains("設定") { return "gearshape" }
-        return "square.grid.2x2"
-    }
-
     private var emptyOrLoadingView: some View {
         VStack(spacing: 14) {
             if webModel.isLoading {
@@ -280,8 +173,8 @@ struct NativeBookshelfView: View {
                 Text("教材が見つかりませんでした")
                     .font(.headline)
                     .foregroundColor(.primary)
-                Button("Web表示で開く") {
-                    webModel.showWebBookshelfFallback = true
+                Button("再読み込み") {
+                    webModel.refreshBookshelf()
                 }
                 .font(.subheadline.weight(.semibold))
                 .svpGlassProminentButton(tint: accentBlue)
