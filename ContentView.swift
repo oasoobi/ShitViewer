@@ -1296,8 +1296,8 @@ struct ContentView: View {
                         }
                         .buttonStyle(SVPTapButtonStyle())
                     }
-                    .frame(width: max(adjustedNoteFrame.width, 1), height: max(adjustedNoteFrame.height, 1))
-                    .position(x: adjustedNoteFrame.midX, y: adjustedNoteFrame.midY)
+                    .frame(width: max(noteFrame.width, 1), height: max(noteFrame.height, 1))
+                    .position(x: noteFrame.midX, y: noteFrame.midY)
                 }
                 splitDivider(size: size, isLandscape: layout.isLandscape, ratio: layout.ratio)
             }
