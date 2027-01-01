@@ -135,154 +135,193 @@ private struct NotebookCoverView: View {
 
     private var boundNotebookView: some View {
         let base = Color(hex: coverHex)
-        let strap = base.darkened(by: 0.22)
-        let spine = base.darkened(by: 0.14)
-        let paperEdge = isDark ? Color(white: 0.72) : Color(white: 0.93)
+        let coverTop = base.lightened(by: isDark ? 0.02 : 0.18)
+        let coverBottom = base.lightened(by: isDark ? 0.0 : 0.08)
+        let clothTape = Color(red: 0.18, green: 0.20, blue: 0.24)
+        let paperEdge = isDark ? Color(white: 0.76) : Color(white: 0.94)
+        let inkOnCover: Color = (coverHex.uppercased() == "#1E3A5F" || coverHex.uppercased() == "#334155")
+            ? .white
+            : Color(red: 0.14, green: 0.16, blue: 0.20)
 
         return GeometryReader { geo in
             let w = geo.size.width
             let h = geo.size.height
             let mini = w < 72
-            let r: CGFloat = mini ? max(4, w * 0.14) : max(8, w * 0.055)
-            let paperPeek: CGFloat = mini ? 2.5 : max(5, w * 0.038)
-            let bandW: CGFloat = mini ? 3.5 : max(8, w * 0.068)
-            let bandInset: CGFloat = mini ? 4.5 : max(14, w * 0.12)
-            let spineW: CGFloat = mini ? 5 : max(12, w * 0.09)
+            let r: CGFloat = mini ? 3.5 : 5.5
+            let paperPeek: CGFloat = mini ? 2.0 : 3.5
+            let spineW: CGFloat = max(mini ? 5 : 14, w * 0.145)
+            let coverW = max(w - paperPeek, 1)
+            let bodyW = max(coverW - spineW, 1)
 
             ZStack(alignment: .leading) {
+                // 右端からのぞく白い紙束
                 RoundedRectangle(cornerRadius: r, style: .continuous)
                     .fill(paperEdge)
                     .overlay(
                         RoundedRectangle(cornerRadius: r, style: .continuous)
-                            .strokeBorder(Color.black.opacity(isDark ? 0.28 : 0.09), lineWidth: 0.6)
+                            .strokeBorder(Color.black.opacity(isDark ? 0.30 : 0.10), lineWidth: 0.5)
                     )
-                    .frame(width: max(w - (mini ? 1 : 2), 1), height: max(h - (mini ? 1.5 : 3), 1))
-                    .offset(x: mini ? 1 : 2, y: mini ? 0.75 : 1.5)
-                    .shadow(color: Color.black.opacity(isDark ? 0.36 : 0.12), radius: mini ? 2 : 7, x: 0, y: mini ? 1 : 4)
+                    .frame(width: max(w - 1, 1), height: max(h - (mini ? 1 : 2), 1))
+                    .offset(x: 1, y: mini ? 0.5 : 1)
+                    .shadow(color: Color.black.opacity(isDark ? 0.34 : 0.11), radius: mini ? 2 : 5, x: 0, y: mini ? 1 : 3)
 
-                ZStack(alignment: .topLeading) {
-                    RoundedRectangle(cornerRadius: r, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [base.opacity(0.96), base.darkened(by: 0.05)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-
-                    HStack(spacing: 0) {
+                // クロス背テープ＋横罫ラベルのノート本体表紙
+                HStack(spacing: 0) {
+                    // 左端クロス背テープ
+                    ZStack(alignment: .trailing) {
                         LinearGradient(
-                            colors: [spine.opacity(0.55), spine.opacity(0.18), Color.clear],
+                            colors: [clothTape.lightened(by: 0.06), clothTape, clothTape.darkened(by: 0.10)],
                             startPoint: .leading,
                             endPoint: .trailing
                         )
-                        .frame(width: spineW)
+                        // わずかな背折り目のハイライト
                         Rectangle()
-                            .fill(Color.black.opacity(0.08))
-                            .frame(width: 0.75)
-                        Spacer()
+                            .fill(Color.white.opacity(0.10))
+                            .frame(width: mini ? 0.5 : 1)
+                            .padding(.trailing, mini ? 0.5 : 1.5)
                     }
+                    .frame(width: spineW, height: h)
 
-                    HStack {
-                        Spacer()
-                        Rectangle()
-                            .fill(
-                                LinearGradient(
-                                    colors: [strap.opacity(0.92), strap],
-                                    startPoint: .leading,
-                                    endPoint: .trailing
-                                )
-                            )
-                            .frame(width: bandW)
-                            .shadow(color: Color.black.opacity(0.16), radius: mini ? 0.5 : 1.5, x: -0.5, y: 0)
-                            .padding(.trailing, bandInset)
-                    }
+                    // 表紙面（マットな紙色＋上部横罫タイトル帯）
+                    ZStack(alignment: .topLeading) {
+                        LinearGradient(
+                            colors: [coverTop, coverBottom],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
 
-                    if !mini && hasStrokes {
-                        Image(uiImage: thumbnail)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: w * 0.56, height: h * 0.44)
-                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .strokeBorder(Color.white.opacity(0.85), lineWidth: 1.5)
-                            )
-                            .shadow(color: Color.black.opacity(0.16), radius: 3, x: 0, y: 2)
-                            .position(x: (w - paperPeek) * 0.42, y: h * 0.48)
-                    }
-
-                    if !mini {
-                        VStack {
-                            Spacer()
-                            HStack(spacing: 4) {
-                                Image(systemName: note.paperStyle == .grid ? "square.grid.3x3" : (note.paperStyle == .dots ? "circle.grid.3x3" : "doc"))
-                                    .font(.system(size: 10, weight: .semibold))
-                                Text(note.paperStyle.title)
-                                    .font(.system(size: 10, weight: .semibold))
-                            }
-                            .foregroundColor(.white.opacity(0.82))
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(Color.black.opacity(0.18), in: Capsule())
-                            .padding(.leading, max(10, w * 0.08))
-                            .padding(.bottom, 10)
-                        }
-                    }
-
-                    if !mini && note.isPinned {
-                        VStack {
-                            HStack {
-                                Spacer()
-                                Image(systemName: "star.fill")
-                                    .font(.system(size: max(12, w * 0.085), weight: .bold))
-                                    .foregroundColor(.white)
-                                    .shadow(color: Color.black.opacity(0.28), radius: 2, x: 0, y: 1)
-                                    .padding(6)
-                                    .background(
-                                        Circle()
-                                            .fill(Color.black.opacity(0.22))
-                                            .overlay(Circle().strokeBorder(Color.white.opacity(0.5), lineWidth: 1))
-                                    )
-                                    .padding(.top, 8)
-                                    .padding(.trailing, max(4, bandInset - bandW * 0.45))
-                            }
+                        // 背テープとの境界ライン
+                        HStack {
+                            Rectangle()
+                                .fill(Color.black.opacity(0.16))
+                                .frame(width: 0.6)
                             Spacer()
                         }
-                    }
 
-                    if !mini && looseLeafCount > 0 {
-                        VStack {
-                            Spacer()
-                            HStack {
-                                Spacer()
-                                HStack(spacing: 2) {
-                                    Image(systemName: "note.text")
-                                        .font(.system(size: 9, weight: .bold))
-                                    if looseLeafCount > 1 {
-                                        Text("\(looseLeafCount)")
-                                            .font(.system(size: 9, weight: .bold))
+                        if mini {
+                            // リスト行ミニアイコン用: 簡略化した3本横罫ラベル
+                            VStack(alignment: .leading, spacing: 2.5) {
+                                RoundedRectangle(cornerRadius: 0.5)
+                                    .fill(inkOnCover.opacity(0.45))
+                                    .frame(width: bodyW * 0.58, height: 1.5)
+                                RoundedRectangle(cornerRadius: 0.5)
+                                    .fill(inkOnCover.opacity(0.28))
+                                    .frame(width: bodyW * 0.72, height: 1)
+                                RoundedRectangle(cornerRadius: 0.5)
+                                    .fill(inkOnCover.opacity(0.28))
+                                    .frame(width: bodyW * 0.45, height: 1)
+                            }
+                            .padding(.leading, 4)
+                            .padding(.top, 9)
+                        } else {
+                            // 上部 タイトル横罫ブロック（ブランド名なし）
+                            VStack(alignment: .leading, spacing: 0) {
+                                HStack(alignment: .bottom, spacing: 4) {
+                                    Text("NOTE")
+                                        .font(.system(size: max(6.5, w * 0.056), weight: .bold, design: .rounded))
+                                        .tracking(0.8)
+                                        .foregroundColor(inkOnCover.opacity(0.62))
+                                    Spacer()
+                                    if note.isPinned {
+                                        Image(systemName: "star.fill")
+                                            .font(.system(size: max(8, w * 0.075), weight: .bold))
+                                            .foregroundColor(inkOnCover == .white ? .yellow : .orange)
                                     }
                                 }
-                                .foregroundColor(.white)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 3)
-                                .background(Color.teal.opacity(0.92), in: Capsule())
-                                .padding(.trailing, 8)
-                                .padding(.bottom, 10)
+                                .padding(.bottom, 5)
+
+                                // 白いタイトル記入欄（3段罫）
+                                VStack(alignment: .leading, spacing: 0) {
+                                    Text(note.title)
+                                        .font(.system(size: max(8.5, w * 0.078), weight: .semibold))
+                                        .foregroundColor(Color(red: 0.14, green: 0.16, blue: 0.20))
+                                        .lineLimit(1)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 3.5)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    Rectangle()
+                                        .fill(Color.black.opacity(0.14))
+                                        .frame(height: 0.6)
+                                    Spacer(minLength: 0)
+                                        .frame(height: max(5, h * 0.042))
+                                    Rectangle()
+                                        .fill(Color.black.opacity(0.10))
+                                        .frame(height: 0.5)
+                                    Spacer(minLength: 0)
+                                        .frame(height: max(4, h * 0.036))
+                                }
+                                .frame(maxWidth: .infinity)
+                                .background(Color.white.opacity(0.88), in: RoundedRectangle(cornerRadius: 2.5, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                                        .strokeBorder(inkOnCover.opacity(0.18), lineWidth: 0.5)
+                                )
+                            }
+                            .padding(.horizontal, max(7, w * 0.068))
+                            .padding(.top, max(10, h * 0.11))
+
+                            // 書き込みがある時だけ中央にミニプレビュー
+                            if hasStrokes {
+                                VStack {
+                                    Spacer()
+                                    Image(uiImage: thumbnail)
+                                        .resizable()
+                                        .scaledToFill()
+                                        .frame(width: bodyW * 0.78, height: h * 0.36)
+                                        .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                                .strokeBorder(Color.white.opacity(0.75), lineWidth: 1)
+                                        )
+                                        .shadow(color: Color.black.opacity(0.12), radius: 2, x: 0, y: 1)
+                                        .padding(.bottom, max(22, h * 0.18))
+                                }
+                                .frame(maxWidth: .infinity)
+                            }
+
+                            // 下部 罫種マーク & ルーズリーフ件数
+                            VStack {
+                                Spacer()
+                                HStack(alignment: .center, spacing: 4) {
+                                    // 控えめな水平罫ライン＋用紙種
+                                    Image(systemName: note.paperStyle == .grid ? "square.grid.3x3" : (note.paperStyle == .dots ? "circle.grid.2x2" : "line.3.horizontal"))
+                                        .font(.system(size: max(8, w * 0.07), weight: .semibold))
+                                        .foregroundColor(inkOnCover.opacity(0.55))
+                                    Text(note.paperStyle.title)
+                                        .font(.system(size: max(7.5, w * 0.062), weight: .semibold))
+                                        .foregroundColor(inkOnCover.opacity(0.55))
+
+                                    Spacer()
+
+                                    if looseLeafCount > 0 {
+                                        HStack(spacing: 1.5) {
+                                            Image(systemName: "note.text")
+                                                .font(.system(size: 7.5, weight: .bold))
+                                            Text("\(looseLeafCount)")
+                                                .font(.system(size: 7.5, weight: .bold))
+                                        }
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 4.5)
+                                        .padding(.vertical, 2)
+                                        .background(Color.teal.opacity(0.92), in: Capsule())
+                                    }
+                                }
+                                .padding(.horizontal, max(7, w * 0.068))
+                                .padding(.bottom, max(6, h * 0.055))
                             }
                         }
                     }
+                    .frame(width: bodyW, height: h)
                 }
-                .frame(width: max(w - paperPeek, 1), height: h)
+                .frame(width: coverW, height: h)
                 .clipShape(RoundedRectangle(cornerRadius: r, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: r, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.22), lineWidth: mini ? 0.5 : 0.75)
+                        .strokeBorder(Color.black.opacity(isDark ? 0.25 : 0.10), lineWidth: 0.6)
                 )
             }
         }
-        .aspectRatio(0.76, contentMode: .fit)
+        .aspectRatio(0.74, contentMode: .fit)
     }
 
     private var pdfBookletView: some View {
@@ -691,7 +730,7 @@ struct LibraryView: View {
     }
 
     private var gridColumns: [GridItem] {
-        [GridItem(.adaptive(minimum: 156, maximum: 196), spacing: 26, alignment: .top)]
+        [GridItem(.adaptive(minimum: 108, maximum: 126), spacing: 26, alignment: .top)]
     }
 
     var body: some View {
@@ -1245,7 +1284,7 @@ struct LibraryView: View {
     // MARK: グリッド表示
 
     private var documentsGridView: some View {
-        LazyVGrid(columns: gridColumns, spacing: 28) {
+        LazyVGrid(columns: gridColumns, spacing: 24) {
             ForEach(visibleFolders) { folder in
                 folderGridItem(folder)
             }
@@ -1264,11 +1303,11 @@ struct LibraryView: View {
                 setCurrentFolder(folder.id)
             } label: {
                 Color.clear
-                    .aspectRatio(0.76, contentMode: .fit)
+                    .aspectRatio(0.74, contentMode: .fit)
                     .overlay(alignment: .bottom) {
                         GoodNotesFolderTile(color: color, count: count, isDark: effectiveIsDark)
-                            .padding(.horizontal, 3)
-                            .padding(.bottom, 6)
+                            .padding(.horizontal, 2)
+                            .padding(.bottom, 4)
                     }
                     .contentShape(Rectangle())
             }
