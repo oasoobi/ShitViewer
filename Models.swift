@@ -135,6 +135,50 @@ struct AssignmentItem: Identifiable, Codable, Equatable {
     }
 }
 
+// MARK: - フォルダ
+
+struct NoteFolder: Identifiable, Codable, Equatable {
+    static let palette: [(name: String, hex: String)] = [
+        ("ブルー", "#3B82F6"),
+        ("インディゴ", "#6366F1"),
+        ("ティール", "#14B8A6"),
+        ("グリーン", "#22C55E"),
+        ("オレンジ", "#F97316"),
+        ("ピンク", "#EC4899"),
+        ("パープル", "#A855F7"),
+        ("グレー", "#64748B")
+    ]
+
+    var id: UUID
+    var name: String
+    var colorHex: String
+    var createdAt: Date
+    var updatedAt: Date
+
+    init(
+        id: UUID = UUID(),
+        name: String,
+        colorHex: String = "#3B82F6",
+        createdAt: Date = Date(),
+        updatedAt: Date = Date()
+    ) {
+        self.id = id
+        self.name = name
+        self.colorHex = colorHex
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        colorHex = try c.decodeIfPresent(String.self, forKey: .colorHex) ?? "#3B82F6"
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+    }
+}
+
 // MARK: - ノートのメタデータ
 
 struct NoteItem: Identifiable, Codable, Equatable {
@@ -161,6 +205,10 @@ struct NoteItem: Identifiable, Codable, Equatable {
     var returnNoteID: UUID?
     /// 課題 PDF から抽出した問題リスト（nil = 未解析）
     var pdfAssignmentItems: [AssignmentItem]?
+    /// ライブラリで所属しているフォルダ ID（nil = ルート）
+    var folderID: UUID?
+    /// ライブラリでのピン留め
+    var isPinned: Bool
 
     var hasPDF: Bool {
         pdfFileName != nil && pdfPageCount > 0
@@ -186,7 +234,9 @@ struct NoteItem: Identifiable, Codable, Equatable {
         pdfDisplayMode: PDFDisplayMode = .continuous,
         pdfCanonicalWidth: CGFloat? = nil,
         returnNoteID: UUID? = nil,
-        pdfAssignmentItems: [AssignmentItem]? = nil
+        pdfAssignmentItems: [AssignmentItem]? = nil,
+        folderID: UUID? = nil,
+        isPinned: Bool = false
     ) {
         self.id = id
         self.title = title
@@ -204,6 +254,8 @@ struct NoteItem: Identifiable, Codable, Equatable {
         self.pdfCanonicalWidth = pdfCanonicalWidth
         self.returnNoteID = returnNoteID
         self.pdfAssignmentItems = pdfAssignmentItems
+        self.folderID = folderID
+        self.isPinned = isPinned
     }
 
     init(from decoder: Decoder) throws {
@@ -224,6 +276,8 @@ struct NoteItem: Identifiable, Codable, Equatable {
         pdfCanonicalWidth = try c.decodeIfPresent(CGFloat.self, forKey: .pdfCanonicalWidth)
         returnNoteID = try c.decodeIfPresent(UUID.self, forKey: .returnNoteID)
         pdfAssignmentItems = try c.decodeIfPresent([AssignmentItem].self, forKey: .pdfAssignmentItems)
+        folderID = try c.decodeIfPresent(UUID.self, forKey: .folderID)
+        isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
     }
 }
 
@@ -231,10 +285,22 @@ struct NoteItem: Identifiable, Codable, Equatable {
 
 final class NoteStore: ObservableObject {
     @Published var notes: [NoteItem] = []
+    @Published var folders: [NoteFolder] = []
     @Published var selectedNoteID: UUID?
     @Published private(set) var screenshots: [UUID: UIImage] = [:]
     @Published private(set) var pdfDocuments: [UUID: PDFDocument] = [:]
+    @Published private(set) var thumbnailVersion: Int = 0
 
+    private struct ThumbnailCacheEntry {
+        var stamp: Date
+        var style: PaperStyle
+        var hasPDF: Bool
+        var displayMode: PDFDisplayMode
+        var isDark: Bool
+        var image: UIImage
+    }
+
+    private var thumbnailCache: [UUID: ThumbnailCacheEntry] = [:]
     private var splitDrawings: [UUID: PKDrawing] = [:]
     private var pdfPageDrawings: [String: PKDrawing] = [:]
     private var overlayDrawings: [UUID: PKDrawing] = [:]
@@ -243,6 +309,7 @@ final class NoteStore: ObservableObject {
     private var dirtyOverlay: Set<UUID> = []
     private var pendingUpdatedAt: [UUID: Date] = [:]
     private var dirtyIndex: Bool = false
+    private var dirtyFolders: Bool = false
     private var saveWorkItem: DispatchWorkItem?
 
     private let baseDirectory: URL
@@ -294,11 +361,15 @@ final class NoteStore: ObservableObject {
     // MARK: ノートの作成・変更・削除
 
     @discardableResult
-    func addNote(title: String? = nil) -> UUID {
+    func addNote(
+        title: String? = nil,
+        paperStyle: PaperStyle = .grid,
+        folderID: UUID? = nil
+    ) -> UUID {
         flush()
         let trimmed = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let name = trimmed.isEmpty ? makeUniqueTitle() : trimmed
-        let note = NoteItem(title: name)
+        let note = NoteItem(title: name, paperStyle: paperStyle, folderID: folderID)
         notes.append(note)
         splitDrawings[note.id] = PKDrawing()
         overlayDrawings[note.id] = PKDrawing()
@@ -309,7 +380,97 @@ final class NoteStore: ObservableObject {
         return note.id
     }
 
-    /// 元のノート（PDFなど）に紐付いた専用メモ用紙を開く（既存があれば再利用、なければ新規作成）
+    /// PDF を読み込んで新しいノートを作成して返す（失敗時はゴミノートを残さない）
+    func addNoteWithPDF(from pickedURL: URL, folderID: UUID? = nil) -> (noteID: UUID?, error: String?) {
+        let baseName = pickedURL.deletingPathExtension().lastPathComponent
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = baseName.isEmpty ? makeUniqueTitle() : baseName
+        let id = addNote(title: title, paperStyle: .plain, folderID: folderID)
+        if let err = attachPDF(from: pickedURL, for: id) {
+            deleteNote(id)
+            return (nil, err)
+        }
+        return (id, nil)
+    }
+
+    func moveNote(_ id: UUID, to folderID: UUID?) {
+        guard let index = notes.firstIndex(where: { $0.id == id }) else { return }
+        guard notes[index].folderID != folderID else { return }
+        notes[index].folderID = folderID
+        notes[index].updatedAt = Date()
+        dirtyIndex = true
+        saveIndexNow()
+    }
+
+    func togglePin(_ id: UUID) {
+        guard let index = notes.firstIndex(where: { $0.id == id }) else { return }
+        notes[index].isPinned.toggle()
+        dirtyIndex = true
+        saveIndexNow()
+    }
+
+    func scratchpad(for sourceID: UUID) -> NoteItem? {
+        notes.first(where: { $0.returnNoteID == sourceID })
+    }
+
+    // MARK: フォルダの作成・変更・削除
+
+    @discardableResult
+    func addFolder(name: String, colorHex: String = "#3B82F6") -> UUID {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let folderName = trimmed.isEmpty ? makeUniqueFolderTitle() : trimmed
+        let folder = NoteFolder(name: folderName, colorHex: colorHex)
+        folders.append(folder)
+        dirtyFolders = true
+        saveFoldersNow()
+        return folder.id
+    }
+
+    func renameFolder(_ id: UUID, to name: String) {
+        guard let index = folders.firstIndex(where: { $0.id == id }) else { return }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        folders[index].name = trimmed
+        folders[index].updatedAt = Date()
+        dirtyFolders = true
+        saveFoldersNow()
+    }
+
+    func setFolderColor(_ colorHex: String, for id: UUID) {
+        guard let index = folders.firstIndex(where: { $0.id == id }) else { return }
+        guard folders[index].colorHex != colorHex else { return }
+        folders[index].colorHex = colorHex
+        folders[index].updatedAt = Date()
+        dirtyFolders = true
+        saveFoldersNow()
+    }
+
+    func deleteFolder(_ id: UUID) {
+        guard let index = folders.firstIndex(where: { $0.id == id }) else { return }
+        folders.remove(at: index)
+        var touchedNotes = false
+        for i in notes.indices where notes[i].folderID == id {
+            notes[i].folderID = nil
+            touchedNotes = true
+        }
+        dirtyFolders = true
+        saveFoldersNow()
+        if touchedNotes {
+            dirtyIndex = true
+            saveIndexNow()
+        }
+    }
+
+    func noteCount(in folderID: UUID) -> Int {
+        notes.filter { !$0.isScratchpad && $0.folderID == folderID }.count
+    }
+
+    func folderName(for id: UUID?) -> String? {
+        guard let id = id else { return nil }
+        return folders.first(where: { $0.id == id })?.name
+    }
+
+    /// 元のノート（PDFなど）に紐付いた専用ルーズリーフを開く（既存があれば再利用、なければ新規作成）
     @discardableResult
     func openOrCreateScratchpad(for sourceID: UUID, paperStyle: PaperStyle = .grid) -> UUID {
         flush()
@@ -318,11 +479,13 @@ final class NoteStore: ObservableObject {
             UserDefaults.standard.set(existing.id.uuidString, forKey: lastSelectedKey)
             return existing.id
         }
-        let sourceTitle = notes.first(where: { $0.id == sourceID })?.title ?? "ノート"
+        let source = notes.first(where: { $0.id == sourceID })
+        let sourceTitle = source?.title ?? "ノート"
         let scratch = NoteItem(
-            title: "メモ: \(sourceTitle)",
+            title: "ルーズリーフ: \(sourceTitle)",
             paperStyle: paperStyle,
-            returnNoteID: sourceID
+            returnNoteID: sourceID,
+            folderID: source?.folderID
         )
         notes.append(scratch)
         splitDrawings[scratch.id] = PKDrawing()
@@ -358,6 +521,7 @@ final class NoteStore: ObservableObject {
         overlayDrawings[id] = nil
         screenshots[id] = nil
         pdfDocuments[id] = nil
+        thumbnailCache[id] = nil
         pendingUpdatedAt[id] = nil
         dirtySplit.remove(id)
         dirtyOverlay.remove(id)
@@ -378,20 +542,16 @@ final class NoteStore: ObservableObject {
         }
 
         if notes.isEmpty {
-            let fresh = NoteItem(title: "ノート 1")
-            notes = [fresh]
-            splitDrawings[fresh.id] = PKDrawing()
-            overlayDrawings[fresh.id] = PKDrawing()
-            selectedNoteID = fresh.id
+            selectedNoteID = nil
+            UserDefaults.standard.removeObject(forKey: lastSelectedKey)
         } else if selectedNoteID == id {
             let newIndex = min(index, notes.count - 1)
             selectedNoteID = notes[newIndex].id
-        }
-        if let selected = selectedNoteID {
-            UserDefaults.standard.set(selected.uuidString, forKey: lastSelectedKey)
+            UserDefaults.standard.set(notes[newIndex].id.uuidString, forKey: lastSelectedKey)
         }
         dirtyIndex = true
         saveIndexNow()
+        thumbnailVersion += 1
     }
 
     func setPaperStyle(_ style: PaperStyle, for id: UUID) {
@@ -563,8 +723,10 @@ final class NoteStore: ObservableObject {
         notes[index].pdfCurrentPage = 0
         notes[index].pdfAssignmentItems = nil
         notes[index].updatedAt = Date()
+        thumbnailCache[id] = nil
         dirtyIndex = true
         saveIndexNow()
+        thumbnailVersion += 1
         return nil
     }
 
@@ -1008,11 +1170,14 @@ final class NoteStore: ObservableObject {
         saveWorkItem = nil
         let options: Data.WritingOptions = .atomic
 
+        var invalidatedThumb = false
         if !dirtySplit.isEmpty {
             for id in dirtySplit {
                 if let drawing = splitDrawings[id] {
                     try? drawing.dataRepresentation().write(to: splitURL(id), options: options)
                 }
+                thumbnailCache[id] = nil
+                invalidatedThumb = true
             }
             dirtySplit.removeAll()
         }
@@ -1023,6 +1188,8 @@ final class NoteStore: ObservableObject {
                    let noteID = UUID(uuidString: String(key[..<sepRange.lowerBound])),
                    let page = Int(String(key[sepRange.upperBound...])) {
                     try? drawing.dataRepresentation().write(to: pdfPageDrawingURL(noteID, page: page), options: options)
+                    thumbnailCache[noteID] = nil
+                    invalidatedThumb = true
                 }
             }
             dirtyPDFPages.removeAll()
@@ -1047,6 +1214,12 @@ final class NoteStore: ObservableObject {
         if dirtyIndex {
             saveIndexNow()
         }
+        if dirtyFolders {
+            saveFoldersNow()
+        }
+        if invalidatedThumb {
+            thumbnailVersion += 1
+        }
     }
 
     private func saveIndexNow() {
@@ -1058,17 +1231,172 @@ final class NoteStore: ObservableObject {
         dirtyIndex = false
     }
 
+    private func saveFoldersNow() {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? encoder.encode(folders) {
+            try? data.write(to: foldersURL, options: .atomic)
+        }
+        dirtyFolders = false
+    }
+
+    // MARK: サムネイル
+
+    func invalidateThumbnail(for id: UUID) {
+        thumbnailCache[id] = nil
+        thumbnailVersion += 1
+    }
+
+    func thumbnail(for note: NoteItem, isDark: Bool, targetSize: CGSize = CGSize(width: 320, height: 420)) -> UIImage {
+        if let cached = thumbnailCache[note.id],
+           cached.stamp == note.updatedAt,
+           cached.style == note.paperStyle,
+           cached.hasPDF == note.hasPDF,
+           cached.displayMode == note.pdfDisplayMode,
+           cached.isDark == isDark {
+            return cached.image
+        }
+
+        let rendered = renderThumbnail(for: note, isDark: isDark, targetSize: targetSize)
+        thumbnailCache[note.id] = ThumbnailCacheEntry(
+            stamp: note.updatedAt,
+            style: note.paperStyle,
+            hasPDF: note.hasPDF,
+            displayMode: note.pdfDisplayMode,
+            isDark: isDark,
+            image: rendered
+        )
+        return rendered
+    }
+
+    private func renderThumbnail(for note: NoteItem, isDark: Bool, targetSize: CGSize) -> UIImage {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 2.0
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
+
+        if note.hasPDF, let doc = pdfDocuments[note.id], let page = doc.page(at: 0) {
+            let pageImg = page.thumbnail(of: targetSize, for: .cropBox)
+            let drawing: PKDrawing = {
+                if note.pdfDisplayMode == .paged {
+                    return pdfPageDrawing(for: note.id, page: 0)
+                }
+                let baseW = max(note.pdfCanonicalWidth ?? 600, 240)
+                let rects = pdfContinuousPageRects(for: doc, baseWidth: baseW)
+                let raw = splitDrawing(for: note.id)
+                guard let firstRect = rects.first, !raw.strokes.isEmpty else { return PKDrawing() }
+                let pageMid = firstRect.maxY + 7
+                let filtered = raw.strokes.compactMap { stroke -> PKStroke? in
+                    guard stroke.renderBounds.midY <= pageMid else { return nil }
+                    return translateStroke(stroke, dy: -(firstRect.minY - 10))
+                }
+                return PKDrawing(strokes: filtered)
+            }()
+
+            let baseW = max(note.pdfCanonicalWidth ?? 600, 240)
+            let availW = max(baseW - 20, 40)
+            let rawBox = page.bounds(for: .cropBox)
+            let rot = ((page.rotation % 360) + 360) % 360
+            let naturalW = (rot == 90 || rot == 270) ? rawBox.height : rawBox.width
+            let naturalH = (rot == 90 || rot == 270) ? rawBox.width : rawBox.height
+            let logicalPageH = naturalW > 0 ? availW * (naturalH / naturalW) : availW * 1.414
+
+            return renderer.image { ctx in
+                UIColor.white.setFill()
+                ctx.fill(CGRect(origin: .zero, size: targetSize))
+
+                let imgSize = pageImg.size
+                let scale = min(targetSize.width / max(imgSize.width, 1), targetSize.height / max(imgSize.height, 1))
+                let drawSize = CGSize(width: imgSize.width * scale, height: imgSize.height * scale)
+                let drawOrigin = CGPoint(
+                    x: (targetSize.width - drawSize.width) / 2,
+                    y: (targetSize.height - drawSize.height) / 2
+                )
+                let drawRect = CGRect(origin: drawOrigin, size: drawSize)
+                pageImg.draw(in: drawRect)
+
+                if !drawing.strokes.isEmpty {
+                    let s = drawSize.width / availW
+                    let srcRect = CGRect(x: 10, y: 10, width: availW, height: logicalPageH)
+                    let strokeImg = drawing.image(from: srcRect, scale: max(s * 2.0, 1.0))
+                    strokeImg.draw(in: drawRect)
+                }
+            }
+        }
+
+        // 通常ノート / メモ用紙
+        let bgColor: UIColor = isDark
+            ? UIColor(red: 0.11, green: 0.12, blue: 0.14, alpha: 1.0)
+            : UIColor.white
+        let lineColor: UIColor = isDark
+            ? UIColor.white.withAlphaComponent(0.09)
+            : UIColor(red: 0.18, green: 0.34, blue: 0.56, alpha: 0.12)
+        let drawing = splitDrawing(for: note.id)
+
+        return renderer.image { ctx in
+            let cg = ctx.cgContext
+            bgColor.setFill()
+            cg.fill(CGRect(origin: .zero, size: targetSize))
+
+            switch note.paperStyle {
+            case .grid:
+                let step: CGFloat = 18
+                cg.setStrokeColor(lineColor.cgColor)
+                cg.setLineWidth(0.5)
+                var x: CGFloat = step
+                while x < targetSize.width {
+                    cg.move(to: CGPoint(x: x, y: 0))
+                    cg.addLine(to: CGPoint(x: x, y: targetSize.height))
+                    x += step
+                }
+                var y: CGFloat = step
+                while y < targetSize.height {
+                    cg.move(to: CGPoint(x: 0, y: y))
+                    cg.addLine(to: CGPoint(x: targetSize.width, y: y))
+                    y += step
+                }
+                cg.strokePath()
+            case .dots:
+                let step: CGFloat = 18
+                cg.setFillColor(lineColor.withAlphaComponent(isDark ? 0.22 : 0.26).cgColor)
+                var y: CGFloat = step
+                while y < targetSize.height {
+                    var x: CGFloat = step
+                    while x < targetSize.width {
+                        cg.fillEllipse(in: CGRect(x: x - 1.1, y: y - 1.1, width: 2.2, height: 2.2))
+                        x += step
+                    }
+                    y += step
+                }
+            case .plain:
+                break
+            }
+
+            if !drawing.strokes.isEmpty {
+                let bounds = drawing.bounds
+                let srcW = max(bounds.maxX + 24, 520)
+                let srcH = srcW * (targetSize.height / max(targetSize.width, 1))
+                let originY = max(bounds.minY - 24, 0)
+                let srcRect = CGRect(x: 0, y: originY, width: srcW, height: srcH)
+                let strokeImg = drawing.image(from: srcRect, scale: 2.0)
+                strokeImg.draw(in: CGRect(origin: .zero, size: targetSize))
+            }
+        }
+    }
+
     // MARK: 読込
 
     private func load() {
+        if let fData = try? Data(contentsOf: foldersURL),
+           let decodedFolders = try? JSONDecoder().decode([NoteFolder].self, from: fData) {
+            folders = decodedFolders
+        }
+
         if let data = try? Data(contentsOf: indexURL),
-           let decoded = try? JSONDecoder().decode([NoteItem].self, from: data),
-           !decoded.isEmpty {
+           let decoded = try? JSONDecoder().decode([NoteItem].self, from: data) {
             notes = decoded
         } else {
-            let note = NoteItem(title: "ノート 1")
-            notes = [note]
-            dirtyIndex = true
+            notes = []
         }
 
         if let saved = UserDefaults.standard.string(forKey: lastSelectedKey),
@@ -1112,10 +1440,23 @@ final class NoteStore: ObservableObject {
         return "ノート \(number)"
     }
 
+    private func makeUniqueFolderTitle() -> String {
+        var number = folders.count + 1
+        let existing = Set(folders.map { $0.name })
+        while existing.contains("フォルダ \(number)") {
+            number += 1
+        }
+        return "フォルダ \(number)"
+    }
+
     // MARK: パス
 
     private var indexURL: URL {
         baseDirectory.appendingPathComponent("index.json")
+    }
+
+    private var foldersURL: URL {
+        baseDirectory.appendingPathComponent("folders.json")
     }
 
     private func splitURL(_ id: UUID) -> URL {

@@ -243,6 +243,7 @@ struct ContentView: View {
         nonmutating set { settings.focusCSS = newValue }
     }
 
+    @State private var showLibrary = true
     @State private var showNoteList = false
     @State private var showSettings = false
     @State private var showClearConfirm = false
@@ -324,45 +325,94 @@ struct ContentView: View {
         let currentOverlayWriting = isOverlayWriting
         let currentDrawingPolicy = drawingPolicy
         ZStack(alignment: .top) {
-            GeometryReader { geometry in
-                Color.clear
-                    .onAppear {
-                        if workspaceSize != geometry.size {
-                            workspaceSize = geometry.size
+            ZStack(alignment: .top) {
+                GeometryReader { geometry in
+                    Color.clear
+                        .onAppear {
+                            if workspaceSize != geometry.size {
+                                workspaceSize = geometry.size
+                            }
                         }
-                    }
-                    .onChange(of: geometry.size) { newSize in
-                        if workspaceSize != newSize {
-                            workspaceSize = newSize
+                        .onChange(of: geometry.size) { newSize in
+                            if workspaceSize != newSize {
+                                workspaceSize = newSize
+                            }
                         }
-                    }
-            }
-            .allowsHitTesting(false)
+                }
+                .allowsHitTesting(false)
 
-            if workspaceSize.width > 0 && workspaceSize.height > 0 {
-                workspace(
-                    size: workspaceSize,
-                    currentMode: currentMode,
-                    currentSplitRatio: currentSplitRatio,
-                    currentSwap: currentSwap,
-                    currentOverlayWriting: currentOverlayWriting,
-                    currentDrawingPolicy: currentDrawingPolicy
+                if workspaceSize.width > 0 && workspaceSize.height > 0 {
+                    workspace(
+                        size: workspaceSize,
+                        currentMode: currentMode,
+                        currentSplitRatio: currentSplitRatio,
+                        currentSwap: currentSwap,
+                        currentOverlayWriting: currentOverlayWriting,
+                        currentDrawingPolicy: currentDrawingPolicy
+                    )
+                }
+
+                if !isToolbarCollapsed {
+                    toolbar
+                }
+            }
+            .opacity(showLibrary ? 0 : 1)
+            .allowsHitTesting(!showLibrary)
+
+            if showLibrary {
+                LibraryView(
+                    store: store,
+                    effectiveIsDark: effectiveIsDark,
+                    onOpenNote: { id in
+                        store.select(id)
+                        if mode != .split {
+                            modeRaw = WorkspaceMode.split.rawValue
+                        }
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            showLibrary = false
+                        }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                            toolPicker.refresh()
+                        }
+                    },
+                    onOpenWebOnly: {
+                        modeRaw = WorkspaceMode.overlay.rawValue
+                        isOverlayWriting = false
+                        toolPicker.yieldForWebInput()
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            showLibrary = false
+                        }
+                    },
+                    onOpenSettings: {
+                        showSettings = true
+                    }
                 )
-            }
-
-            if !isToolbarCollapsed {
-                toolbar
+                .transition(.opacity)
             }
         }
         .ignoresSafeArea(.container, edges: .bottom)
         .background(effectiveIsDark ? svpKeynoteDarkBg : Color(uiColor: .systemBackground))
+        .onAppear {
+            if showLibrary {
+                toolPicker.yieldForWebInput()
+            }
+        }
+        .onChange(of: showLibrary) { isLib in
+            if isLib {
+                store.flush()
+                if let id = store.selectedNoteID {
+                    store.invalidateThumbnail(for: id)
+                }
+                toolPicker.yieldForWebInput()
+            }
+        }
         .onChange(of: settings.drawWithFinger) { allowFinger in
             let policy: PKCanvasViewDrawingPolicy = allowFinger ? .anyInput : .pencilOnly
             splitCanvas.applyDrawingPolicy(policy)
             overlayCanvas.applyDrawingPolicy(policy)
         }
         .overlay(alignment: .topTrailing) {
-            if isToolbarCollapsed {
+            if isToolbarCollapsed && !showLibrary {
                 collapsedExpandButton
             }
         }
@@ -518,7 +568,33 @@ struct ContentView: View {
     }
 
     private var toolbar: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
+            // ⓪ ライブラリへ戻る（固定左端 44pt カプセル）
+            Button {
+                store.flush()
+                if let id = store.selectedNoteID {
+                    store.invalidateThumbnail(for: id)
+                }
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    showLibrary = true
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "chevron.left")
+                        .font(.subheadline.weight(.bold))
+                    Image(systemName: "books.vertical")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 44)
+                .foregroundColor(.primary)
+                .contentShape(Capsule())
+            }
+            .buttonStyle(SVPTapButtonStyle())
+            .svpGlassCapsule(interactive: true)
+            .padding(.leading, 12)
+            .accessibilityLabel("ライブラリに戻る")
+
             ScrollView(.horizontal, showsIndicators: false) {
                 SVPGlassContainer(spacing: 12) {
                     HStack(spacing: 12) {
@@ -1198,6 +1274,30 @@ struct ContentView: View {
                             .frame(width: max(noteFrame.width, 1), height: noteBottomBarHeight)
                             .position(x: noteFrame.midX, y: noteFrame.maxY - noteBottomBarHeight / 2)
                     }
+                } else {
+                    VStack(spacing: 14) {
+                        Image(systemName: "books.vertical")
+                            .font(.system(size: 38, weight: .light))
+                            .foregroundColor(.secondary)
+                        Text("ノートが選択されていません")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundColor(.secondary)
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                showLibrary = true
+                            }
+                        } label: {
+                            Label("ライブラリを開く", systemImage: "square.grid.2x2")
+                                .font(.subheadline.weight(.semibold))
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 10)
+                                .background(Color.accentColor, in: Capsule())
+                                .foregroundColor(.white)
+                        }
+                        .buttonStyle(SVPTapButtonStyle())
+                    }
+                    .frame(width: max(adjustedNoteFrame.width, 1), height: max(adjustedNoteFrame.height, 1))
+                    .position(x: adjustedNoteFrame.midX, y: adjustedNoteFrame.midY)
                 }
                 splitDivider(size: size, isLandscape: layout.isLandscape, ratio: layout.ratio)
             }
@@ -1356,15 +1456,15 @@ struct ContentView: View {
 
                 Spacer(minLength: 6)
 
-                // ② 右側アクションカプセル（メモ用紙 ｜ コンテンツ ｜ タイマー）
+                // ② 右側アクションカプセル（ルーズリーフ ｜ コンテンツ ｜ タイマー）
                 HStack(spacing: 2) {
                     Button {
                         openScratchpadFromCurrentNote()
                     } label: {
                         HStack(spacing: 5) {
-                            Image(systemName: store.selectedNote?.isScratchpad == true ? "arrow.uturn.backward" : "square.and.pencil")
+                            Image(systemName: store.selectedNote?.isScratchpad == true ? "arrow.uturn.backward" : "note.text")
                                 .font(.subheadline.weight(.semibold))
-                            Text(store.selectedNote?.isScratchpad == true ? "元のノート" : "メモ用紙")
+                            Text(store.selectedNote?.isScratchpad == true ? "元のノート" : "ルーズリーフ")
                                 .font(.subheadline.weight(.bold))
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
@@ -1379,7 +1479,7 @@ struct ContentView: View {
                         .contentShape(Capsule())
                     }
                     .buttonStyle(SVPTapButtonStyle())
-                    .accessibilityLabel(store.selectedNote?.isScratchpad == true ? "元のノートに戻る" : "メモ用紙を開く")
+                    .accessibilityLabel(store.selectedNote?.isScratchpad == true ? "元のノートに戻る" : "ルーズリーフを開く")
 
                     if webModel.hasSlideContents {
                         Button {
@@ -1565,14 +1665,14 @@ struct ContentView: View {
                 .frame(height: 46)
                 .svpGlassCapsule()
 
-                // ② メモ用紙 / 元のノート（独立インタラクティブガラス）
+                // ② ルーズリーフ / 元のノート（独立インタラクティブガラス）
                 Button {
                     openScratchpadFromCurrentNote()
                 } label: {
                     HStack(spacing: 5) {
-                        Image(systemName: store.selectedNote?.isScratchpad == true ? "arrow.uturn.backward" : "square.and.pencil")
+                        Image(systemName: store.selectedNote?.isScratchpad == true ? "arrow.uturn.backward" : "note.text")
                             .font(.subheadline.weight(.bold))
-                        Text(store.selectedNote?.isScratchpad == true ? "元のノート" : "メモ用紙")
+                        Text(store.selectedNote?.isScratchpad == true ? "元のノート" : "ルーズリーフ")
                             .font(.subheadline.weight(.bold))
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
@@ -1584,7 +1684,7 @@ struct ContentView: View {
                     .contentShape(Capsule())
                 }
                 .buttonStyle(SVPTapButtonStyle())
-                .accessibilityLabel(store.selectedNote?.isScratchpad == true ? "元のノートに戻る" : "メモ用紙を開く")
+                .accessibilityLabel(store.selectedNote?.isScratchpad == true ? "元のノートに戻る" : "ルーズリーフを開く")
             }
         }
         .padding(.horizontal, 12)
@@ -1900,13 +2000,13 @@ struct ContentView: View {
             store.select(returnID)
             return
         }
-        // スプリットモードに自動で合わせてメモ用紙を開く
+        // スプリットモードに自動で合わせてルーズリーフを開く
         if mode != .split {
             modeRaw = WorkspaceMode.split.rawValue
         }
         let targetStyle: PaperStyle = current.hasPDF ? .grid : current.paperStyle
         store.openOrCreateScratchpad(for: current.id, paperStyle: targetStyle)
-        showToast("メモ用紙を開きました（書き終わったら「元のノートに貼付」）")
+        showToast("ルーズリーフを開きました（書き終わったら「元へ貼付」）")
     }
 
     private func pasteScratchpadIntoReturnNote(note: NoteItem, returnID: UUID) {
@@ -1914,7 +2014,7 @@ struct ContentView: View {
         let drawing = store.activeNoteDrawing(for: note)
         let count = StrokeClipboard.copyAll(from: drawing)
         guard count > 0 else {
-            showToast("メモ用紙にコピーする書き込みがありません")
+            showToast("ルーズリーフにコピーする書き込みがありません")
             return
         }
         hasStrokeClipboard = true
@@ -2471,12 +2571,12 @@ private struct NoteListSheet: View {
                         .padding(.vertical, 2)
                         .background(Color.accentColor.opacity(0.14), in: Capsule())
                 } else if note.isScratchpad {
-                    Text("メモ用紙")
+                    Text("ルーズリーフ")
                         .font(.caption2.weight(.bold))
-                        .foregroundColor(.green)
+                        .foregroundColor(.teal)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .background(Color.green.opacity(0.14), in: Capsule())
+                        .background(Color.teal.opacity(0.14), in: Capsule())
                 }
                 if note.hasScreenshot {
                     Image(systemName: "photo")
@@ -3516,7 +3616,7 @@ private struct AssignmentListSheet: View {
                         Image(systemName: "square.and.pencil")
                             .font(.caption.weight(.bold))
                             .foregroundColor(.accentColor)
-                        Text("メモ用紙と連動中 · 問題を選ぶと元の PDF ページも自動で揃います")
+                        Text("ルーズリーフと連動中 · 問題を選ぶと元の PDF ページも自動で揃います")
                             .font(.caption)
                             .foregroundColor(.secondary)
                         Spacer()
@@ -3558,7 +3658,7 @@ private struct AssignmentListSheet: View {
                         onActivateItem(item.id)
                         if pendingOpenInScratchpad && !isFromScratchpad {
                             onSwitchToScratchpad()
-                            onOpenedProblem("\(hit.title) をメモ用紙で開きました")
+                            onOpenedProblem("\(hit.title) をルーズリーフで開きました")
                         } else if isFromScratchpad {
                             onOpenedProblem("\(hit.title) に切替（PDF は P\(item.pdfPageIndex + 1) に同期）")
                         } else {
@@ -3697,15 +3797,15 @@ private struct AssignmentListSheet: View {
             .buttonStyle(.plain)
             .disabled(isOpeningItemID != nil)
 
-            // PDF 側から開いているときは 1タップで「メモ用紙で解く」ボタン
+            // PDF 側から開いているときは 1タップで「ルーズリーフで解く」ボタン
             if !isFromScratchpad {
                 Button {
                     openAssignmentItem(item, openScratchpad: true)
                 } label: {
                     VStack(spacing: 1) {
-                        Image(systemName: "square.and.pencil")
+                        Image(systemName: "note.text")
                             .font(.caption.weight(.bold))
-                        Text("メモ")
+                        Text("リーフ")
                             .font(.system(size: 9, weight: .bold))
                     }
                     .foregroundColor(.accentColor)
@@ -3715,7 +3815,7 @@ private struct AssignmentListSheet: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(isOpeningItemID != nil)
-                .accessibilityLabel("\(item.label) をメモ用紙で解く")
+                .accessibilityLabel("\(item.label) をルーズリーフで解く")
             }
         }
         .padding(.vertical, 2)
@@ -3842,7 +3942,7 @@ private struct AssignmentListSheet: View {
                 let chapSuffix = hit.snippet.isEmpty ? "" : "（\(hit.snippet)）"
                 if openScratchpad && !self.isFromScratchpad {
                     self.onSwitchToScratchpad()
-                    self.onOpenedProblem("\(hit.title)\(chapSuffix) をメモ用紙で開きました")
+                    self.onOpenedProblem("\(hit.title)\(chapSuffix) をルーズリーフで開きました")
                 } else if self.isFromScratchpad {
                     self.onOpenedProblem("\(hit.title)\(chapSuffix) に切替（元 PDF も P\(item.pdfPageIndex + 1)）")
                 } else {
