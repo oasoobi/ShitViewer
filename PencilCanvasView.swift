@@ -1041,6 +1041,11 @@ final class StrokeTransformOverlayView: UIView {
     private var isPinching: Bool = false
     private var pinchStartRect: CGRect = .zero
     private var pinchStartMidBase: CGPoint = .zero
+    /// ピンチ中に実際に拡大縮小が起きたか（2本指の平行移動だけならスクロール側に任せる）。
+    private var pinchDidScale: Bool = false
+    /// 範囲選択モード中の2本指スクロール用。
+    private var twoFingerPan: UIPanGestureRecognizer!
+    private var twoFingerLastPoint: CGPoint = .zero
 
     private var originalDrawing: PKDrawing?
     private var unselectedStrokes: [PKStroke] = []
@@ -1110,6 +1115,14 @@ final class StrokeTransformOverlayView: UIView {
         let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
         pinch.delegate = self
         addGestureRecognizer(pinch)
+
+        // 範囲選択モード中のスクロールは2本指ドラッグで行う（1本指は囲み・移動用）。
+        // キャンバス自体は変形モード中はタッチ無効のため、ここで contentOffset を直接動かす。
+        twoFingerPan = UIPanGestureRecognizer(target: self, action: #selector(handleTwoFingerPan(_:)))
+        twoFingerPan.minimumNumberOfTouches = 2
+        twoFingerPan.maximumNumberOfTouches = 2
+        twoFingerPan.delegate = self
+        addGestureRecognizer(twoFingerPan)
     }
 
     required init?(coder: NSCoder) {
@@ -1126,7 +1139,7 @@ final class StrokeTransformOverlayView: UIView {
         hintPill.layer.shadowRadius = 6
         hintPill.layer.shadowOffset = CGSize(width: 0, height: 2)
 
-        hintLabel.text = "囲んで選択"
+        hintLabel.text = "囲んで選択・2本指でスクロール"
         hintLabel.font = .systemFont(ofSize: 12, weight: .semibold)
         hintLabel.textColor = .label
 
@@ -1242,7 +1255,7 @@ final class StrokeTransformOverlayView: UIView {
         for hv in handleViews { hv.isHidden = true }
         actionBar.isHidden = true
         hintPill.isHidden = false
-        hintLabel.text = message ?? "囲んで選択"
+        hintLabel.text = message ?? "囲んで選択・2本指でスクロール"
         updatePasteButtonUI()
         setNeedsLayout()
     }
@@ -1618,12 +1631,16 @@ final class StrokeTransformOverlayView: UIView {
         switch gr.state {
         case .began:
             isPinching = true
+            pinchDidScale = false
             activeHandle = .none
             pinchStartRect = currentBaseRect
             pinchStartMidBase = midBase
 
         case .changed:
             guard isPinching, originalBounds.width > 0.001, originalBounds.height > 0.001 else { return }
+            if abs(gr.scale - 1.0) > 0.02 {
+                pinchDidScale = true
+            }
             let rawW = pinchStartRect.width * gr.scale
             let minW = max(18, originalBounds.width * 0.12)
             let maxW = max(minW, originalBounds.width * 8.0)
@@ -1632,17 +1649,61 @@ final class StrokeTransformOverlayView: UIView {
             let newW = pinchStartRect.width * ratio
             let newH = pinchStartRect.height * ratio
 
-            // 2本指の中点の移動にも追従（ピンチ拡大縮小＋位置合わせが同時にできる）
-            let dx = midBase.x - pinchStartMidBase.x
-            let dy = midBase.y - pinchStartMidBase.y
-            let cx = pinchStartRect.midX + dx
-            let cy = pinchStartRect.midY + dy
+            // 実際に拡大縮小している場合だけ、中点の移動にも追従する（ピンチ拡大縮小＋
+            // 位置合わせが同時にできる）。2本指の平行移動だけの場合はスクロール側
+            // （handleTwoFingerPan）に任せ、選択枠は動かさない。
+            var cx = pinchStartRect.midX
+            var cy = pinchStartRect.midY
+            if pinchDidScale {
+                let dx = midBase.x - pinchStartMidBase.x
+                let dy = midBase.y - pinchStartMidBase.y
+                cx += dx
+                cy += dy
+            }
             currentBaseRect = CGRect(x: cx - newW / 2, y: cy - newH / 2, width: newW, height: newH)
             updateSelectionVisuals()
 
         case .ended, .cancelled, .failed:
             isPinching = false
+            pinchDidScale = false
 
+        default:
+            break
+        }
+    }
+
+    /// 範囲選択モード中の2本指スクロール。1本指は囲み・移動用のため、2本指だけを
+    /// スクロールに割り当てる。キャンバスは変形モード中タッチ無効なので、
+    /// contentOffset を直接動かす（scrollViewDidScroll 経由で下地も追従する）。
+    @objc private func handleTwoFingerPan(_ gr: UIPanGestureRecognizer) {
+        guard let cv = canvasView else { return }
+        let pt = gr.location(in: self)
+        switch gr.state {
+        case .began:
+            twoFingerLastPoint = pt
+        case .changed:
+            // ピンチで実際に拡大縮小している間はピンチ側に任せる。
+            if isPinching && pinchDidScale { return }
+            let dx = pt.x - twoFingerLastPoint.x
+            let dy = pt.y - twoFingerLastPoint.y
+            twoFingerLastPoint = pt
+            guard dx != 0 || dy != 0 else { return }
+            let inset = cv.contentInset
+            let minX = -inset.left
+            let minY = -inset.top
+            let maxX = max(minX, cv.contentSize.width - cv.bounds.width + inset.right)
+            let maxY = max(minY, cv.contentSize.height - cv.bounds.height + inset.bottom)
+            let next = CGPoint(
+                x: min(max(minX, cv.contentOffset.x - dx), maxX),
+                y: min(max(minY, cv.contentOffset.y - dy), maxY)
+            )
+            if next != cv.contentOffset {
+                cv.setContentOffset(next, animated: false)
+                // 選択枠は元座標で持っているため、スクロールに合わせて描画し直す。
+                if case .selected = phase {
+                    updateSelectionVisuals()
+                }
+            }
         default:
             break
         }
@@ -1807,7 +1868,12 @@ final class StrokeTransformOverlayView: UIView {
     }
 
     @objc private func tapCancel() { restoreOriginalIfNeeded() }
-    @objc private func tapCommit() { commitSelection() }
+    // 「確定」したら範囲選択モード自体も抜ける（もう一度範囲選択したいときは
+    // ツールバーの「範囲選択」から入り直す）。
+    @objc private func tapCommit() {
+        commitSelection()
+        onExitRequest?()
+    }
     @objc private func tapExit() { onExitRequest?() }
 }
 
@@ -1835,6 +1901,15 @@ extension StrokeTransformOverlayView: UIGestureRecognizerDelegate {
         _ gestureRecognizer: UIGestureRecognizer,
         shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
     ) -> Bool {
+        // 2本指スクロールとピンチは同時に認識させる（平行移動ならスクロール、
+        // 拡縮が入ればピンチ、という振り分けは各ハンドラ側で行う）。
+        let pair: Set<ObjectIdentifier> = [
+            ObjectIdentifier(gestureRecognizer),
+            ObjectIdentifier(otherGestureRecognizer)
+        ]
+        if pair.contains(ObjectIdentifier(twoFingerPan)) {
+            return true
+        }
         return false
     }
 }
