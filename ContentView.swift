@@ -2254,8 +2254,7 @@ struct ContentView: View {
         SVPGlassContainer(spacing: 10) {
             HStack(spacing: 10) {
                 if note.pdfDisplayMode == .paged {
-                    Spacer(minLength: 4)
-                    // ② ページ送り統合カプセル（‹ 1 / 12 ›）
+                    // ② ページ送り統合カプセル（‹ 1 / 12 ›）— 左端寄せ（手前の Spacer を置かず、後ろの Spacer だけ残す）
                     HStack(spacing: 2) {
                         Button {
                             store.prevPDFPage(for: note.id)
