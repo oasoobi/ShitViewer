@@ -348,11 +348,11 @@ struct ContentView: View {
     }
 
     private var activeController: CanvasController {
-        mode == .split ? splitCanvas : overlayCanvas
+        mode == .overlay ? overlayCanvas : splitCanvas
     }
 
     private var clearConfirmMessage: String {
-        if mode == .split {
+        if mode != .overlay {
             if let note = store.selectedNote, note.hasPDF && note.pdfDisplayMode == .paged {
                 return "このページ（\(note.pdfCurrentPage + 1) / \(note.pdfPageCount)）の書き込みを消します。他のページの書き込みと PDF は残ります。"
             }
@@ -418,8 +418,11 @@ struct ContentView: View {
                     onOpenNote: { id in
                         isStandaloneWebOnly = false
                         store.select(id)
-                        activeAssignmentID = store.notes.first(where: { $0.id == id })?.assignmentItemID
-                        if mode != .split {
+                        let opened = store.notes.first(where: { $0.id == id })
+                        activeAssignmentID = opened?.assignmentItemID
+                        if opened?.isStandaloneLooseLeaf == true {
+                            modeRaw = WorkspaceMode.noteOnly.rawValue
+                        } else if mode == .overlay {
                             modeRaw = WorkspaceMode.split.rawValue
                         }
                         withAnimation(.easeInOut(duration: 0.2)) {
@@ -431,7 +434,7 @@ struct ContentView: View {
                     },
                     onOpenAssignment: { noteID, item in
                         isStandaloneWebOnly = false
-                        if mode != .split {
+                        if mode == .overlay {
                             modeRaw = WorkspaceMode.split.rawValue
                         }
                         withAnimation(.easeInOut(duration: 0.2)) {
@@ -536,7 +539,7 @@ struct ContentView: View {
                             activeAssignmentID = itemID
                         },
                         onSwitchToScratchpad: { item in
-                            if mode != .split {
+                            if mode == .overlay {
                                 modeRaw = WorkspaceMode.split.rawValue
                             }
                             let label = item?.label
@@ -754,7 +757,7 @@ struct ContentView: View {
 
     @ViewBuilder
     private var contextualControls: some View {
-        if mode == .split {
+        if mode != .overlay {
             HStack(spacing: 4) {
                 toolbarButton(title: "全コピー", systemImage: "doc.on.doc") {
                     copyAllStrokesFromCurrentNote()
@@ -1165,6 +1168,14 @@ struct ContentView: View {
                 ratio: ratio
             )
         }
+        if currentMode == .noteOnly {
+            return WorkspaceLayout(
+                webFrame: .zero,
+                noteFrame: CGRect(origin: .zero, size: size),
+                isLandscape: isLandscape,
+                ratio: ratio
+            )
+        }
         if isLandscape {
             let firstWidth = (size.width * ratio).rounded()
             let firstRect = CGRect(x: 0, y: 0, width: firstWidth, height: size.height)
@@ -1211,6 +1222,7 @@ struct ContentView: View {
         let bottomBarHeight: CGFloat = (webModel.isSlideViewer || webModel.isBookViewer) ? (62 + bottomInset) : 0
         let answerTopY = webFrame.minY + topToolbarHeight + secondaryTopHeight
         let answerAreaHeight = max(webFrame.height - topToolbarHeight - secondaryTopHeight - bottomBarHeight, 1)
+        let showWeb = currentMode != .noteOnly
         return ZStack(alignment: .topLeading) {
             effectiveIsDark ? svpKeynoteDarkBg : Color(uiColor: .systemBackground)
 
@@ -1225,10 +1237,12 @@ struct ContentView: View {
                 bottomContentInset: bottomBarHeight
             )
             .frame(width: max(webFrame.width, 1), height: max(webFrame.height, 1))
-            .position(x: webFrame.midX, y: webFrame.midY)
+            .position(x: showWeb ? webFrame.midX : -1000, y: showWeb ? webFrame.midY : -1000)
+            .opacity(showWeb ? 1 : 0)
+            .allowsHitTesting(showWeb)
 
             // ネイティブ Liquid Glass 本棚オーバーレイ（認証済み WebView DOM から直接描画）
-            if webModel.isBookshelfPage && !webModel.showWebBookshelfFallback {
+            if showWeb && webModel.isBookshelfPage && !webModel.showWebBookshelfFallback {
                 NativeBookshelfView(
                     webModel: webModel,
                     isDark: effectiveIsDark,
@@ -1278,7 +1292,7 @@ struct ContentView: View {
                 .allowsHitTesting(currentOverlayWriting)
             }
 
-            if webModel.isSlideViewer, let tabName = webModel.activeSlideTab {
+            if showWeb && webModel.isSlideViewer, let tabName = webModel.activeSlideTab {
                 let panelHeight = isAnswerExpanded
                     ? max(answerAreaHeight, 120)
                     : max(answerAreaHeight * 0.62, 180)
@@ -1296,27 +1310,27 @@ struct ContentView: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
-            if showSlideTopBar {
+            if showWeb && showSlideTopBar {
                 slideTopBar
                     .frame(width: max(webFrame.width, 1), height: secondaryTopHeight)
                     .position(x: webFrame.midX, y: webFrame.minY + topToolbarHeight + secondaryTopHeight / 2)
-            } else if showPopupTopBar {
+            } else if showWeb && showPopupTopBar {
                 popupTopBar
                     .frame(width: max(webFrame.width, 1), height: secondaryTopHeight)
                     .position(x: webFrame.midX, y: webFrame.minY + topToolbarHeight + secondaryTopHeight / 2)
             }
 
-            if webModel.isSlideViewer {
+            if showWeb && webModel.isSlideViewer {
                 slideControlBar(bottomInset: bottomInset)
                     .frame(width: max(webFrame.width, 1), height: bottomBarHeight)
                     .position(x: webFrame.midX, y: webFrame.maxY - bottomBarHeight / 2)
-            } else if webModel.isBookViewer {
+            } else if showWeb && webModel.isBookViewer {
                 bookControlBar(bottomInset: bottomInset)
                     .frame(width: max(webFrame.width, 1), height: bottomBarHeight)
                     .position(x: webFrame.midX, y: webFrame.maxY - bottomBarHeight / 2)
             }
 
-            if currentMode == .split {
+            if currentMode != .overlay {
                 if let note = store.selectedNote {
                     let hasPDF = note.hasPDF
                     let hasReturnTarget = (note.returnNoteID.flatMap { rid in store.notes.contains(where: { $0.id == rid }) ? rid : nil }) != nil
@@ -1411,7 +1425,9 @@ struct ContentView: View {
                     .frame(width: max(noteFrame.width, 1), height: max(noteFrame.height, 1))
                     .position(x: noteFrame.midX, y: noteFrame.midY)
                 }
-                splitDivider(size: size, isLandscape: layout.isLandscape, ratio: layout.ratio)
+                if currentMode == .split {
+                    splitDivider(size: size, isLandscape: layout.isLandscape, ratio: layout.ratio)
+                }
             }
         }
         .coordinateSpace(name: "workspace")
@@ -2185,7 +2201,7 @@ struct ContentView: View {
         store.setPDFPage(item.pdfPageIndex, for: parentNoteID)
 
         if openInScratchpad {
-            if mode != .split {
+            if mode == .overlay {
                 modeRaw = WorkspaceMode.split.rawValue
             }
             store.openOrCreateScratchpad(
@@ -2231,7 +2247,7 @@ struct ContentView: View {
             return
         }
         // スプリットモードに自動で合わせてルーズリーフを開く
-        if mode != .split {
+        if mode == .overlay {
             modeRaw = WorkspaceMode.split.rawValue
         }
         let targetStyle: PaperStyle = current.hasPDF ? .grid : current.paperStyle
@@ -2736,7 +2752,7 @@ struct ContentView: View {
 
     private func clearActiveCanvas() {
         guard let id = store.selectedNoteID else { return }
-        if mode == .split {
+        if mode != .overlay {
             splitCanvas.clear()
             if let note = store.selectedNote, note.hasPDF && note.pdfDisplayMode == .paged {
                 store.resetPDFPageDrawing(for: id, page: note.pdfCurrentPage)

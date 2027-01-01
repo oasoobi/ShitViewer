@@ -515,11 +515,14 @@ private struct GoodNotesFolderTile: View {
     let color: Color
     let count: Int
     let isDark: Bool
+    var isTargeted: Bool = false
+    var isOpening: Bool = false
 
     var body: some View {
         let topFace = color.lightened(by: isDark ? 0.12 : 0.30)
         let midFace = color.lightened(by: isDark ? 0.04 : 0.18)
         let backLip = color.darkened(by: isDark ? 0.12 : 0.02)
+        let flapAngle: Double = isOpening ? -28 : (isTargeted ? -18 : 0)
 
         ZStack {
             GoodNotesFolderBackShape()
@@ -531,10 +534,10 @@ private struct GoodNotesFolderTile: View {
                     )
                 )
                 .shadow(
-                    color: Color.black.opacity(isDark ? 0.36 : 0.10),
-                    radius: isDark ? 8 : 6,
+                    color: (isTargeted ? color : Color.black).opacity(isTargeted ? 0.42 : (isDark ? 0.36 : 0.10)),
+                    radius: isTargeted ? 12 : (isDark ? 8 : 6),
                     x: 0,
-                    y: 4
+                    y: isTargeted ? 6 : 4
                 )
 
             GoodNotesFolderFrontShape()
@@ -549,15 +552,24 @@ private struct GoodNotesFolderTile: View {
                     GoodNotesFolderFrontShape()
                         .stroke(
                             LinearGradient(
-                                colors: [Color.white.opacity(isDark ? 0.34 : 0.55), Color.white.opacity(0.06)],
+                                colors: [Color.white.opacity(isTargeted ? 0.85 : (isDark ? 0.34 : 0.55)), Color.white.opacity(isTargeted ? 0.30 : 0.06)],
                                 startPoint: .top,
                                 endPoint: .bottom
                             ),
-                            lineWidth: 0.9
+                            lineWidth: isTargeted ? 1.8 : 0.9
                         )
+                )
+                .rotation3DEffect(
+                    .degrees(flapAngle),
+                    axis: (x: 1, y: 0, z: 0),
+                    anchor: .bottom,
+                    perspective: 0.55
                 )
         }
         .aspectRatio(1.22, contentMode: .fit)
+        .scaleEffect(isOpening ? 1.12 : (isTargeted ? 1.07 : 1.0))
+        .animation(.spring(response: 0.28, dampingFraction: 0.72), value: isTargeted)
+        .animation(.spring(response: 0.26, dampingFraction: 0.75), value: isOpening)
     }
 }
 
@@ -581,6 +593,12 @@ struct LibraryView: View {
     @StateObject private var whiteboardController = WhiteboardController()
     @State private var whiteboardPaperStyle: PaperStyle = .dots
     @State private var whiteboardFingerDraw: Bool = true
+
+    // ドラッグ＆ドロップ・フォルダ開閉アニメーション状態
+    @State private var dropTargetFolderID: UUID? = nil
+    @State private var dropTargetRoot: Bool = false
+    @State private var dropTargetFavorites: Bool = false
+    @State private var openingFolderID: UUID? = nil
 
     // モーダル / アラート状態
     @State private var showPDFImporter = false
@@ -612,8 +630,58 @@ struct LibraryView: View {
         }
     }
 
-    private func setCurrentFolder(_ id: UUID?) {
-        sidebarSelection = id.map { .folder($0) } ?? .tab(.documents)
+    private func setCurrentFolder(_ id: UUID?, animatedWithFlap: Bool = false) {
+        if animatedWithFlap, let fid = id {
+            openingFolderID = fid
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.13) {
+                withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
+                    sidebarSelection = .folder(fid)
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                    if openingFolderID == fid { openingFolderID = nil }
+                }
+            }
+        } else {
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) {
+                sidebarSelection = id.map { .folder($0) } ?? .tab(.documents)
+            }
+        }
+    }
+
+    private func handleNoteDrop(_ providers: [NSItemProvider], toFolder folderID: UUID?) -> Bool {
+        guard let provider = providers.first(where: { $0.canLoadObject(ofClass: NSString.self) }) else {
+            return false
+        }
+        provider.loadObject(ofClass: NSString.self) { object, _ in
+            guard let idStr = object as? String,
+                  let noteID = UUID(uuidString: idStr) else { return }
+            DispatchQueue.main.async {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+                    store.moveNote(noteID, to: folderID)
+                }
+            }
+        }
+        return true
+    }
+
+    private func handlePinDrop(_ providers: [NSItemProvider]) -> Bool {
+        guard let provider = providers.first(where: { $0.canLoadObject(ofClass: NSString.self) }) else {
+            return false
+        }
+        provider.loadObject(ofClass: NSString.self) { object, _ in
+            guard let idStr = object as? String,
+                  let noteID = UUID(uuidString: idStr) else { return }
+            DispatchQueue.main.async {
+                if let note = store.notes.first(where: { $0.id == noteID }), !note.isPinned {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                        store.togglePin(noteID)
+                    }
+                }
+            }
+        }
+        return true
     }
 
     private var currentFolder: NoteFolder? {
@@ -708,23 +776,61 @@ struct LibraryView: View {
             List(selection: $sidebarSelection) {
                 Section {
                     ForEach(LibrarySidebarTab.allCases) { tab in
+                        let isTabDropTarget = (tab == .documents && dropTargetRoot) || (tab == .favorites && dropTargetFavorites)
                         Label(tab.title, systemImage: tab.symbolName)
                             .badge(badgeValue(for: tab))
+                            .padding(.vertical, isTabDropTarget ? 2 : 0)
+                            .listRowBackground(
+                                isTabDropTarget ? Color.accentColor.opacity(0.18) : nil
+                            )
                             .tag(LibrarySidebarSelection.tab(tab))
+                            .onDrop(of: [.text], isTargeted: Binding(
+                                get: { isTabDropTarget },
+                                set: { targeted in
+                                    if tab == .documents {
+                                        dropTargetRoot = targeted
+                                    } else if tab == .favorites {
+                                        dropTargetFavorites = targeted
+                                    }
+                                }
+                            )) { providers in
+                                if tab == .documents {
+                                    return handleNoteDrop(providers, toFolder: nil)
+                                } else if tab == .favorites {
+                                    return handlePinDrop(providers)
+                                }
+                                return false
+                            }
                     }
                 }
 
                 if !store.folders.isEmpty {
                     Section("フォルダ") {
                         ForEach(store.folders) { folder in
+                            let isTargeted = dropTargetFolderID == folder.id
                             Label {
                                 Text(folder.name)
                             } icon: {
-                                Image(systemName: "folder.fill")
+                                Image(systemName: isTargeted ? "folder.fill.badge.plus" : "folder.fill")
                                     .foregroundColor(Color(hex: folder.colorHex))
                             }
                             .badge(store.noteCount(in: folder.id))
+                            .listRowBackground(
+                                isTargeted ? Color(hex: folder.colorHex).opacity(0.20) : nil
+                            )
                             .tag(LibrarySidebarSelection.folder(folder.id))
+                            .onDrop(of: [.text], isTargeted: Binding(
+                                get: { dropTargetFolderID == folder.id },
+                                set: { targeted in
+                                    if targeted {
+                                        dropTargetFolderID = folder.id
+                                    } else if dropTargetFolderID == folder.id {
+                                        dropTargetFolderID = nil
+                                    }
+                                }
+                            )) { providers in
+                                handleNoteDrop(providers, toFolder: folder.id)
+                            }
                         }
                     }
                 }
@@ -756,6 +862,10 @@ struct LibraryView: View {
                                     setCurrentFolder(nil)
                                 } label: {
                                     Label("書類", systemImage: "chevron.left")
+                                }
+                                .tint(dropTargetRoot ? .accentColor : nil)
+                                .onDrop(of: [.text], isTargeted: $dropTargetRoot) { providers in
+                                    handleNoteDrop(providers, toFolder: nil)
                                 }
                             }
                         }
@@ -852,6 +962,26 @@ struct LibraryView: View {
                                             Label("ノート（無地）", systemImage: "doc")
                                         }
                                     }
+                                    Section("新しいルーズリーフ") {
+                                        Button {
+                                            let id = store.addLooseLeaf(paperStyle: .grid, folderID: currentFolderID)
+                                            onOpenNote(id)
+                                        } label: {
+                                            Label("ルーズリーフ（方眼）", systemImage: "note.text")
+                                        }
+                                        Button {
+                                            let id = store.addLooseLeaf(paperStyle: .dots, folderID: currentFolderID)
+                                            onOpenNote(id)
+                                        } label: {
+                                            Label("ルーズリーフ（ドット）", systemImage: "note.text")
+                                        }
+                                        Button {
+                                            let id = store.addLooseLeaf(paperStyle: .plain, folderID: currentFolderID)
+                                            onOpenNote(id)
+                                        } label: {
+                                            Label("ルーズリーフ（無地）", systemImage: "note.text")
+                                        }
+                                    }
                                     Divider()
                                     Button {
                                         showPDFImporter = true
@@ -889,6 +1019,13 @@ struct LibraryView: View {
             }
         }
         .navigationSplitViewStyle(.balanced)
+        .onChange(of: sidebarSelection) { newSelection in
+            if case .tab(.whiteboard) = newSelection {
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) {
+                    columnVisibility = .detailOnly
+                }
+            }
+        }
         .onChange(of: store.folders) { folders in
             if let fid = currentFolderID, !folders.contains(where: { $0.id == fid }) {
                 setCurrentFolder(nil)
@@ -1042,6 +1179,11 @@ struct LibraryView: View {
                 .padding(.top, 12)
                 .padding(.bottom, 40)
             }
+            .id(currentFolderID?.uuidString ?? activeTab.rawValue)
+            .transition(.asymmetric(
+                insertion: .opacity.combined(with: .scale(scale: 0.96)).combined(with: .offset(x: currentFolderID != nil ? 18 : -14)),
+                removal: .opacity.combined(with: .scale(scale: 0.97))
+            ))
             .background(Color(uiColor: .systemBackground))
         }
     }
@@ -1268,16 +1410,24 @@ struct LibraryView: View {
     private func folderGridItem(_ folder: NoteFolder) -> some View {
         let color = Color(hex: folder.colorHex)
         let count = store.noteCount(in: folder.id)
+        let isTargeted = dropTargetFolderID == folder.id
+        let isOpening = openingFolderID == folder.id
         return VStack(spacing: 10) {
             Button {
-                setCurrentFolder(folder.id)
+                setCurrentFolder(folder.id, animatedWithFlap: true)
             } label: {
                 Color.clear
                     .aspectRatio(0.74, contentMode: .fit)
                     .overlay(alignment: .bottom) {
-                        GoodNotesFolderTile(color: color, count: count, isDark: effectiveIsDark)
-                            .padding(.horizontal, 2)
-                            .padding(.bottom, 4)
+                        GoodNotesFolderTile(
+                            color: color,
+                            count: count,
+                            isDark: effectiveIsDark,
+                            isTargeted: isTargeted,
+                            isOpening: isOpening
+                        )
+                        .padding(.horizontal, 2)
+                        .padding(.bottom, 4)
                     }
                     .contentShape(Rectangle())
             }
@@ -1290,7 +1440,7 @@ struct LibraryView: View {
                     HStack(spacing: 3) {
                         Text(folder.name)
                             .font(.subheadline.weight(.medium))
-                            .foregroundColor(.primary)
+                            .foregroundColor(isTargeted ? color : .primary)
                             .lineLimit(1)
                         Image(systemName: "chevron.down")
                             .font(.system(size: 10, weight: .semibold))
@@ -1301,6 +1451,18 @@ struct LibraryView: View {
                     .font(.caption2)
                     .foregroundColor(.secondary)
             }
+        }
+        .onDrop(of: [.text], isTargeted: Binding(
+            get: { dropTargetFolderID == folder.id },
+            set: { targeted in
+                if targeted {
+                    dropTargetFolderID = folder.id
+                } else if dropTargetFolderID == folder.id {
+                    dropTargetFolderID = nil
+                }
+            }
+        )) { providers in
+            handleNoteDrop(providers, toFolder: folder.id)
         }
         .contextMenu {
             folderMenuContent(folder)
@@ -1353,6 +1515,17 @@ struct LibraryView: View {
                     .lineLimit(1)
             }
         }
+        .modifier(OptionalNoteDragModifier(isEnabled: note.returnNoteID == nil, noteID: note.id) {
+            NotebookCoverView(
+                note: note,
+                thumbnail: thumb,
+                isDark: effectiveIsDark,
+                hasStrokes: store.hasStrokes(for: note.id),
+                assignmentSummary: assignmentSummary,
+                looseLeafCount: looseLeafCount
+            )
+            .frame(width: 96, height: 128)
+        })
         .contextMenu {
             noteMenuContent(note)
         }
@@ -1406,6 +1579,21 @@ struct LibraryView: View {
                                     .font(.caption)
                                     .foregroundColor(.secondary)
                             }
+                        }
+                        .listRowBackground(
+                            dropTargetFolderID == folder.id ? Color(hex: folder.colorHex).opacity(0.18) : nil
+                        )
+                        .onDrop(of: [.text], isTargeted: Binding(
+                            get: { dropTargetFolderID == folder.id },
+                            set: { targeted in
+                                if targeted {
+                                    dropTargetFolderID = folder.id
+                                } else if dropTargetFolderID == folder.id {
+                                    dropTargetFolderID = nil
+                                }
+                            }
+                        )) { providers in
+                            handleNoteDrop(providers, toFolder: folder.id)
                         }
                         .contextMenu {
                             folderMenuContent(folder)
@@ -1463,6 +1651,17 @@ struct LibraryView: View {
                                 Spacer()
                             }
                         }
+                        .modifier(OptionalNoteDragModifier(isEnabled: note.returnNoteID == nil, noteID: note.id) {
+                            NotebookCoverView(
+                                note: note,
+                                thumbnail: thumb,
+                                isDark: effectiveIsDark,
+                                hasStrokes: store.hasStrokes(for: note.id),
+                                assignmentSummary: nil,
+                                looseLeafCount: 0
+                            )
+                            .frame(width: 54, height: 72)
+                        })
                         .contextMenu {
                             noteMenuContent(note)
                         }
@@ -1633,6 +1832,15 @@ struct LibraryView: View {
                     .buttonStyle(.bordered)
                 }
                 .padding(.top, 4)
+            } else if activeTab == .looseLeaf && searchText.isEmpty {
+                Button {
+                    let id = store.addLooseLeaf(paperStyle: .grid, folderID: currentFolderID)
+                    onOpenNote(id)
+                } label: {
+                    Label("新規ルーズリーフ", systemImage: "plus")
+                }
+                .svpGlassProminentButton(tint: .accentColor)
+                .padding(.top, 4)
             } else if !searchText.isEmpty {
                 Button("検索をクリア") {
                     searchText = ""
@@ -1664,7 +1872,7 @@ struct LibraryView: View {
         switch activeTab {
         case .favorites: return "ノートの「▾」や長押しから星を付けられます。"
         case .pdfs: return "ツールバーの「+」→「PDF を読み込む…」から追加できます。"
-        case .looseLeaf: return "ノートや課題の各問題からルーズリーフを作るとここにまとまります。"
+        case .looseLeaf: return "ツールバーの「+」から単体で作れます。課題やノートから作ったものもここにまとまります。"
         case .assignments, .whiteboard: return ""
         case .documents: return "ツールバーの「+」からノート作成や PDF 読み込みができます。"
         }
@@ -1684,6 +1892,27 @@ struct LibraryView: View {
             let fmt = DateFormatter()
             fmt.dateFormat = cal.isDate(date, equalTo: Date(), toGranularity: .year) ? "M/d H:mm" : "yyyy/M/d"
             return fmt.string(from: date)
+        }
+    }
+}
+
+// MARK: - ノート用ドラッグ修飾子（ルーズリーフは除外）
+
+private struct OptionalNoteDragModifier<Preview: View>: ViewModifier {
+    let isEnabled: Bool
+    let noteID: UUID
+    let preview: () -> Preview
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if isEnabled {
+            content.onDrag {
+                NSItemProvider(object: noteID.uuidString as NSString)
+            } preview: {
+                preview()
+            }
+        } else {
+            content
         }
     }
 }

@@ -10,6 +10,7 @@ import Vision
 enum WorkspaceMode: String, CaseIterable, Identifiable {
     case split
     case overlay
+    case noteOnly
 
     var id: String { rawValue }
 
@@ -17,6 +18,7 @@ enum WorkspaceMode: String, CaseIterable, Identifiable {
         switch self {
         case .split: return "スプリット"
         case .overlay: return "重ね書き"
+        case .noteOnly: return "ノートのみ"
         }
     }
 
@@ -24,6 +26,7 @@ enum WorkspaceMode: String, CaseIterable, Identifiable {
         switch self {
         case .split: return "rectangle.split.2x1"
         case .overlay: return "square.on.square"
+        case .noteOnly: return "doc.text"
         }
     }
 }
@@ -213,13 +216,15 @@ struct NoteItem: Identifiable, Codable, Equatable {
     var isPinned: Bool
     /// GoodNotes 風の表紙カラー（hex、nil なら既定のスカイブルー）
     var coverColorHex: String?
+    /// 単体で作成されたルーズリーフかどうか（nil = 従来の戻り先付き判定）
+    var isStandaloneLooseLeaf: Bool?
 
     var hasPDF: Bool {
         pdfFileName != nil && pdfPageCount > 0
     }
 
     var isScratchpad: Bool {
-        returnNoteID != nil
+        returnNoteID != nil || isStandaloneLooseLeaf == true
     }
 
     init(
@@ -242,7 +247,8 @@ struct NoteItem: Identifiable, Codable, Equatable {
         pdfAssignmentItems: [AssignmentItem]? = nil,
         folderID: UUID? = nil,
         isPinned: Bool = false,
-        coverColorHex: String? = nil
+        coverColorHex: String? = nil,
+        isStandaloneLooseLeaf: Bool? = nil
     ) {
         self.id = id
         self.title = title
@@ -264,6 +270,7 @@ struct NoteItem: Identifiable, Codable, Equatable {
         self.folderID = folderID
         self.isPinned = isPinned
         self.coverColorHex = coverColorHex
+        self.isStandaloneLooseLeaf = isStandaloneLooseLeaf
     }
 
     init(from decoder: Decoder) throws {
@@ -288,6 +295,7 @@ struct NoteItem: Identifiable, Codable, Equatable {
         folderID = try c.decodeIfPresent(UUID.self, forKey: .folderID)
         isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
         coverColorHex = try c.decodeIfPresent(String.self, forKey: .coverColorHex)
+        isStandaloneLooseLeaf = try c.decodeIfPresent(Bool.self, forKey: .isStandaloneLooseLeaf)
     }
 }
 
@@ -380,6 +388,39 @@ final class NoteStore: ObservableObject {
         let trimmed = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let name = trimmed.isEmpty ? makeUniqueTitle() : trimmed
         let note = NoteItem(title: name, paperStyle: paperStyle, folderID: folderID)
+        notes.append(note)
+        splitDrawings[note.id] = PKDrawing()
+        overlayDrawings[note.id] = PKDrawing()
+        selectedNoteID = note.id
+        UserDefaults.standard.set(note.id.uuidString, forKey: lastSelectedKey)
+        dirtyIndex = true
+        saveIndexNow()
+        return note.id
+    }
+
+    @discardableResult
+    func addLooseLeaf(
+        title: String? = nil,
+        paperStyle: PaperStyle = .grid,
+        folderID: UUID? = nil
+    ) -> UUID {
+        flush()
+        let trimmed = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let existing = Set(notes.map(\.title))
+        var name = trimmed
+        if name.isEmpty {
+            var idx = 1
+            while existing.contains("ルーズリーフ \(idx)") {
+                idx += 1
+            }
+            name = "ルーズリーフ \(idx)"
+        }
+        let note = NoteItem(
+            title: name,
+            paperStyle: paperStyle,
+            folderID: folderID,
+            isStandaloneLooseLeaf: true
+        )
         notes.append(note)
         splitDrawings[note.id] = PKDrawing()
         overlayDrawings[note.id] = PKDrawing()
