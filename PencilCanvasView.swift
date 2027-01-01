@@ -2074,7 +2074,10 @@ struct NoteCanvasRepresentable: UIViewRepresentable {
         if host.isTransformMode != isTransformMode {
             host.isTransformMode = isTransformMode
         }
-        if isTransformMode && pasteRequestToken != context.coordinator.lastPasteToken {
+        // 貼付要求は1回きり。トークンが0（消費済み）のときに、作り直された
+        // コーディネータの lastPasteToken との不一致だけで貼付モードに
+        // 再突入しないよう、0より大きい場合に限る。
+        if isTransformMode && pasteRequestToken > 0 && pasteRequestToken != context.coordinator.lastPasteToken {
             context.coordinator.lastPasteToken = pasteRequestToken
             DispatchQueue.main.async { [weak host] in
                 host?.transformOverlay.enterPasteMode()

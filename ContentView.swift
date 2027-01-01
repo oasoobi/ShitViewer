@@ -1511,6 +1511,10 @@ struct ContentView: View {
                             hasStrokeClipboard = StrokeClipboard.shared.hasContent
                         },
                         onPasteCommitted: {
+                            // クリップボードからの貼付が確定したので、貼付要求を消費する。
+                            // 消費しないと、キャンバスが作り直されたときに古いトークンで
+                            // 貼付モードが再発火し、貼り付け済みの内容がまた出てきてしまう。
+                            pasteRequestToken = 0
                             if let pending = pendingPasteCompletion {
                                 pendingPasteCompletion = nil
                                 let label = store.notes.first(where: { $0.id == pending.parentNoteID })?
