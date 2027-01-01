@@ -201,14 +201,18 @@ struct NoteItem: Identifiable, Codable, Equatable {
     var pdfCurrentPage: Int
     var pdfDisplayMode: PDFDisplayMode
     var pdfCanonicalWidth: CGFloat?
-    /// メモ用紙として分岐作成したときの戻り先ノート ID
+    /// ルーズリーフとして分岐作成したときの戻り先ノート ID
     var returnNoteID: UUID?
+    /// 問題ごとのルーズリーフであるときの対象課題問題 ID（nil = ノート全体の汎用ルーズリーフ）
+    var assignmentItemID: UUID?
     /// 課題 PDF から抽出した問題リスト（nil = 未解析）
     var pdfAssignmentItems: [AssignmentItem]?
     /// ライブラリで所属しているフォルダ ID（nil = ルート）
     var folderID: UUID?
     /// ライブラリでのピン留め
     var isPinned: Bool
+    /// GoodNotes 風の表紙カラー（hex、nil なら既定のスカイブルー）
+    var coverColorHex: String?
 
     var hasPDF: Bool {
         pdfFileName != nil && pdfPageCount > 0
@@ -234,9 +238,11 @@ struct NoteItem: Identifiable, Codable, Equatable {
         pdfDisplayMode: PDFDisplayMode = .continuous,
         pdfCanonicalWidth: CGFloat? = nil,
         returnNoteID: UUID? = nil,
+        assignmentItemID: UUID? = nil,
         pdfAssignmentItems: [AssignmentItem]? = nil,
         folderID: UUID? = nil,
-        isPinned: Bool = false
+        isPinned: Bool = false,
+        coverColorHex: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -253,9 +259,11 @@ struct NoteItem: Identifiable, Codable, Equatable {
         self.pdfDisplayMode = pdfDisplayMode
         self.pdfCanonicalWidth = pdfCanonicalWidth
         self.returnNoteID = returnNoteID
+        self.assignmentItemID = assignmentItemID
         self.pdfAssignmentItems = pdfAssignmentItems
         self.folderID = folderID
         self.isPinned = isPinned
+        self.coverColorHex = coverColorHex
     }
 
     init(from decoder: Decoder) throws {
@@ -275,9 +283,11 @@ struct NoteItem: Identifiable, Codable, Equatable {
         pdfDisplayMode = try c.decodeIfPresent(PDFDisplayMode.self, forKey: .pdfDisplayMode) ?? .continuous
         pdfCanonicalWidth = try c.decodeIfPresent(CGFloat.self, forKey: .pdfCanonicalWidth)
         returnNoteID = try c.decodeIfPresent(UUID.self, forKey: .returnNoteID)
+        assignmentItemID = try c.decodeIfPresent(UUID.self, forKey: .assignmentItemID)
         pdfAssignmentItems = try c.decodeIfPresent([AssignmentItem].self, forKey: .pdfAssignmentItems)
         folderID = try c.decodeIfPresent(UUID.self, forKey: .folderID)
         isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
+        coverColorHex = try c.decodeIfPresent(String.self, forKey: .coverColorHex)
     }
 }
 
@@ -409,8 +419,52 @@ final class NoteStore: ObservableObject {
         saveIndexNow()
     }
 
-    func scratchpad(for sourceID: UUID) -> NoteItem? {
-        notes.first(where: { $0.returnNoteID == sourceID })
+    func setCoverColor(_ colorHex: String, for id: UUID) {
+        guard let index = notes.firstIndex(where: { $0.id == id }) else { return }
+        notes[index].coverColorHex = colorHex
+        notes[index].updatedAt = Date()
+        dirtyIndex = true
+        saveIndexNow()
+    }
+
+    func scratchpad(for sourceID: UUID, assignmentItemID: UUID? = nil) -> NoteItem? {
+        if let aid = assignmentItemID {
+            return notes.first(where: { $0.returnNoteID == sourceID && $0.assignmentItemID == aid })
+        }
+        return notes.first(where: { $0.returnNoteID == sourceID && $0.assignmentItemID == nil })
+    }
+
+    func scratchpads(for sourceID: UUID) -> [NoteItem] {
+        notes.filter { $0.returnNoteID == sourceID }
+    }
+
+    func hasStrokes(for id: UUID) -> Bool {
+        if let d = splitDrawings[id], !d.strokes.isEmpty {
+            return true
+        }
+        return false
+    }
+
+    /// すべての課題 PDF から未完了の課題を収集（更新の新しい PDF 優先）
+    func undoneAssignments() -> [(note: NoteItem, item: AssignmentItem, doneCount: Int, totalCount: Int)] {
+        let pdfNotes = notes
+            .filter { $0.hasPDF && !($0.pdfAssignmentItems ?? []).isEmpty }
+            .sorted { $0.updatedAt > $1.updatedAt }
+        var results: [(note: NoteItem, item: AssignmentItem, doneCount: Int, totalCount: Int)] = []
+        for note in pdfNotes {
+            let items = note.pdfAssignmentItems ?? []
+            let done = items.filter(\.isDone).count
+            let total = items.count
+            for item in items where !item.isDone {
+                results.append((note: note, item: item, doneCount: done, totalCount: total))
+            }
+        }
+        return results
+    }
+
+    /// 全課題 PDF に抽出済み課題が 1つ以上あるか
+    var hasAnyAssignments: Bool {
+        notes.contains { $0.hasPDF && !($0.pdfAssignmentItems ?? []).isEmpty }
     }
 
     // MARK: フォルダの作成・変更・削除
@@ -470,21 +524,33 @@ final class NoteStore: ObservableObject {
         return folders.first(where: { $0.id == id })?.name
     }
 
-    /// 元のノート（PDFなど）に紐付いた専用ルーズリーフを開く（既存があれば再利用、なければ新規作成）
+    /// 元のノート（PDFなど）や各課題問題に紐付いた専用ルーズリーフを開く（既存があれば再利用、なければ新規作成）
     @discardableResult
-    func openOrCreateScratchpad(for sourceID: UUID, paperStyle: PaperStyle = .grid) -> UUID {
+    func openOrCreateScratchpad(
+        for sourceID: UUID,
+        assignmentItemID: UUID? = nil,
+        label: String? = nil,
+        paperStyle: PaperStyle = .grid
+    ) -> UUID {
         flush()
-        if let existing = notes.first(where: { $0.returnNoteID == sourceID }) {
+        if let existing = notes.first(where: {
+            $0.returnNoteID == sourceID && $0.assignmentItemID == assignmentItemID
+        }) {
             selectedNoteID = existing.id
             UserDefaults.standard.set(existing.id.uuidString, forKey: lastSelectedKey)
             return existing.id
         }
         let source = notes.first(where: { $0.id == sourceID })
         let sourceTitle = source?.title ?? "ノート"
+        let trimmedLabel = label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let leafTitle = trimmedLabel.isEmpty
+            ? "ルーズリーフ: \(sourceTitle)"
+            : "\(trimmedLabel)（\(sourceTitle)）"
         let scratch = NoteItem(
-            title: "ルーズリーフ: \(sourceTitle)",
+            title: leafTitle,
             paperStyle: paperStyle,
             returnNoteID: sourceID,
+            assignmentItemID: assignmentItemID,
             folderID: source?.folderID
         )
         notes.append(scratch)
@@ -1893,5 +1959,157 @@ enum PDFAssignmentExtractor {
 
     static func normalizeCompact(_ s: String) -> String {
         normalizeHalfWidth(s).filter { !$0.isWhitespace }
+    }
+}
+
+// MARK: - 課題問題マッチング（単元キーワード・種別境界一致を全画面で共有）
+
+enum AssignmentMatcher {
+    static func matchesWithBoundary(_ title: String, exactQuery: String) -> Bool {
+        let nt = PDFAssignmentExtractor.normalizeCompact(title)
+        if nt == exactQuery { return true }
+        guard let range = nt.range(of: exactQuery) else { return false }
+        if range.upperBound < nt.endIndex && nt[range.upperBound].isNumber {
+            return false
+        }
+        return true
+    }
+
+    static func mathUnitScore(text: String, snippet: String) -> Int {
+        let lowT = text.lowercased()
+        let lowS = snippet.lowercased()
+        if lowT.isEmpty || lowS.isEmpty { return 0 }
+        var score = 0
+
+        let pattern = "[\\p{Han}]{2,}|[a-z]{2,}"
+        if let regex = try? NSRegularExpression(pattern: pattern, options: []) {
+            let ns = lowT as NSString
+            let matches = regex.matches(in: lowT, range: NSRange(location: 0, length: ns.length))
+            var seen = Set<String>()
+            for m in matches {
+                let tok = ns.substring(with: m.range)
+                guard seen.insert(tok).inserted else { continue }
+                if lowS.contains(tok) {
+                    score += (tok.count >= 3 ? 10 : 6)
+                }
+            }
+        }
+
+        let unitGroups: [(triggers: [String], chapterWords: [String])] = [
+            (["三角比", "三角関数", "正弦", "余弦", "正接", "sin", "cos", "tan", "θ", "°", "三角形", "鋭角", "鈍角", "弧度", "ラジアン", "単位円"],
+             ["三角比", "三角関数", "正弦", "余弦", "正接", "三角形"]),
+            (["互除法", "不定方程式", "ユークリッド", "整数", "約数", "倍数", "素数", "最大公約", "最小公倍", "剰余", "余り", "n進", "mod", "gcd", "lcm"],
+             ["ユークリッド", "互除法", "不定方程式", "整数", "約数", "倍数", "剰余", "n進"]),
+            (["2次関数", "二次関数", "放物線", "頂点", "平方完成", "判別式", "平行移動", "最大値", "最小値", "定義域", "値域", "軸"],
+             ["2次関数", "二次関数", "放物線", "2次方程式", "2次不等式", "最大", "最小"]),
+            (["集合", "命題", "必要条件", "十分条件", "対偶", "背理法", "否定", "ベン図", "∈", "⊂", "∪", "∩", "ド・モルガン"],
+             ["集合", "命題", "条件", "対偶", "背理法"]),
+            (["データ", "平均値", "中央値", "最頻値", "分散", "標準偏差", "四分位", "箱ひげ", "相関", "散布図", "ヒストグラム", "外れ値", "共分散"],
+             ["データ", "分散", "標準偏差", "四分位", "相関", "散布図", "箱ひげ"]),
+            (["場合の数", "順列", "組合せ", "組み合わせ", "確率", "期待値", "反復試行", "余事象", "円順列", "重複", "事象"],
+             ["場合の数", "順列", "組合せ", "確率", "期待値", "試行"]),
+            (["図形の性質", "接線", "方べき", "チェバ", "メネラウス", "内接", "外接", "二等分線", "円周角", "重心", "内心", "外心", "多面体", "オイラー"],
+             ["図形の性質", "三角形の性質", "円の性質", "作図", "空間図形", "多面体", "方べき", "チェバ", "メネラウス"]),
+            (["数と式", "因数分解", "展開", "対称式", "有理化", "絶対値", "2重根号", "不等式", "恒等式", "複素数", "高次方程式"],
+             ["数と式", "因数分解", "実数", "絶対値", "1次不等式", "式と証明", "複素数"]),
+            (["図形と方程式", "軌跡", "領域", "内分", "外分", "点と直線"],
+             ["図形と方程式", "直線", "円", "軌跡", "領域"]),
+            (["指数", "対数", "log", "常用対数", "底の変換"],
+             ["指数", "対数"]),
+            (["微分", "積分", "導関数", "極大", "極小", "極値", "定積分", "不定積分", "∫"],
+             ["微分", "積分", "導関数", "面積"]),
+            (["数列", "等差", "等比", "漸化式", "帰納法", "階差", "σ", "∑", "Σ"],
+             ["数列", "漸化式", "帰納法"]),
+            (["ベクトル", "内積", "位置ベクトル", "法線"],
+             ["ベクトル", "内積"])
+        ]
+        for group in unitGroups {
+            let triggerHits = group.triggers.filter { lowT.contains($0) }.count
+            if triggerHits > 0 && group.chapterWords.contains(where: { lowS.contains($0) }) {
+                score += 8 + min(triggerHits * 3, 9)
+            }
+        }
+        return score
+    }
+
+    static func rankCandidates(
+        item: AssignmentItem,
+        allItems: [AssignmentItem],
+        hits: [ProblemSearchHit]
+    ) -> (best: ProblemSearchHit?, ranked: [ProblemSearchHit]) {
+        guard !hits.isEmpty else { return (nil, []) }
+
+        let normQ = PDFAssignmentExtractor.normalizeCompact(item.searchQuery)
+        let qKind = item.kindPart
+        let qNum = item.numberPart
+        let specificPrefixes = ["基本", "重要", "応用", "発展"]
+
+        let candidates: [ProblemSearchHit] = {
+            if item.isSpecificExample {
+                let strictHits = hits.filter { matchesWithBoundary($0.title, exactQuery: normQ) }
+                return strictHits.isEmpty ? hits : strictHits
+            }
+            if qKind == "例題" && !qNum.isEmpty {
+                let bareHits = hits.filter { hit in
+                    let nt = PDFAssignmentExtractor.normalizeCompact(hit.title)
+                    guard matchesWithBoundary(nt, exactQuery: normQ), let r = nt.range(of: normQ) else { return false }
+                    let before = String(nt[..<r.lowerBound])
+                    return !specificPrefixes.contains(where: { before.hasSuffix($0) })
+                }
+                if !bareHits.isEmpty { return bareHits }
+                let numHits = hits.filter { matchesWithBoundary($0.title, exactQuery: normQ) }
+                return numHits.isEmpty ? hits : numHits
+            }
+            let exactMatches = hits.filter { matchesWithBoundary($0.title, exactQuery: normQ) }
+            return exactMatches.isEmpty ? hits : exactMatches
+        }()
+
+        if candidates.count == 1 {
+            return (candidates[0], candidates)
+        }
+
+        let samePageTopics = allItems
+            .filter { $0.id != item.id && $0.pdfPageIndex == item.pdfPageIndex }
+            .compactMap { $0.topic }
+            .joined(separator: " ")
+        let nearPageTopics = allItems
+            .filter { $0.id != item.id && abs($0.pdfPageIndex - item.pdfPageIndex) == 1 }
+            .compactMap { $0.topic }
+            .joined(separator: " ")
+        let directText = [item.topic ?? "", item.bookHint ?? ""].joined(separator: " ")
+
+        let scored = candidates
+            .map { hit -> (hit: ProblemSearchHit, score: Int) in
+                guard !hit.snippet.isEmpty else { return (hit, 0) }
+                var total = mathUnitScore(text: directText, snippet: hit.snippet) * 3
+                total += mathUnitScore(text: samePageTopics, snippet: hit.snippet)
+                if total == 0 {
+                    total += mathUnitScore(text: nearPageTopics, snippet: hit.snippet)
+                }
+                return (hit, total)
+            }
+            .sorted { a, b in
+                if a.score != b.score { return a.score > b.score }
+                return a.hit.pageNum < b.hit.pageNum
+            }
+
+        if scored[0].score > 0 && scored[0].score > scored[1].score {
+            return (scored[0].hit, scored.map(\.hit))
+        }
+        return (nil, scored.map(\.hit))
+    }
+
+    static func kindBadgeColor(forKind kind: String) -> Color {
+        switch kind {
+        case "基本例題", "基本": return .blue
+        case "重要例題", "重要": return .orange
+        case "応用例題": return .purple
+        case "発展例題": return .pink
+        case "例題": return .indigo
+        case "練習": return .teal
+        case "演習問題", "演習": return .green
+        case "EX", "Ex", "ex": return .cyan
+        default: return .gray
+        }
     }
 }

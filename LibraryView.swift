@@ -2,7 +2,37 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-// MARK: - ライブラリ並び順・フィルタ
+// MARK: - サイドバー項目・並び順・表示モード
+
+enum LibrarySidebarTab: String, CaseIterable, Identifiable {
+    case documents
+    case favorites
+    case assignments
+    case pdfs
+    case looseLeaf
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .documents: return "書類"
+        case .favorites: return "よく使う項目"
+        case .assignments: return "未完了の課題"
+        case .pdfs: return "PDF"
+        case .looseLeaf: return "ルーズリーフ"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .documents: return "folder.fill"
+        case .favorites: return "bookmark.square"
+        case .assignments: return "checklist"
+        case .pdfs: return "doc.richtext"
+        case .looseLeaf: return "note.text"
+        }
+    }
+}
 
 enum LibrarySortOrder: String, CaseIterable, Identifiable {
     case updated
@@ -28,35 +58,16 @@ enum LibrarySortOrder: String, CaseIterable, Identifiable {
     }
 }
 
-enum LibraryFilter: String, CaseIterable, Identifiable {
-    case all
-    case pdf
-    case note
-    case pinned
-    case looseLeaf
-
-    var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .all: return "すべて"
-        case .pdf: return "PDF"
-        case .note: return "ノート"
-        case .pinned: return "ピン留め"
-        case .looseLeaf: return "ルーズリーフ"
-        }
-    }
-
-    var symbolName: String {
-        switch self {
-        case .all: return "square.grid.2x2"
-        case .pdf: return "doc.richtext"
-        case .note: return "doc.text"
-        case .pinned: return "star.fill"
-        case .looseLeaf: return "note.text"
-        }
-    }
-}
+private let svpCoverPalette: [(name: String, hex: String)] = [
+    ("スカイ", "#4AD0F5"),
+    ("ブルー", "#3B82F6"),
+    ("ミント", "#34D399"),
+    ("コーラル", "#FB7185"),
+    ("アンバー", "#FBBF24"),
+    ("ラベンダー", "#A78BFA"),
+    ("ネイビー", "#1E3A5F"),
+    ("チャコール", "#334155")
+]
 
 // MARK: - Color Hex ヘルパー
 
@@ -71,25 +82,427 @@ extension Color {
             g = Double((value >> 8) & 0xFF) / 255.0
             b = Double(value & 0xFF) / 255.0
         } else {
-            r = 0.23; g = 0.51; b = 0.96
+            r = 0.29; g = 0.82; b = 0.96
         }
         self.init(red: r, green: g, blue: b)
     }
+
+    func darkened(by amount: Double = 0.18) -> Color {
+        let ui = UIColor(self)
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard ui.getRed(&r, green: &g, blue: &b, alpha: &a) else { return self }
+        let factor = CGFloat(max(0, 1 - amount))
+        return Color(red: Double(r * factor), green: Double(g * factor), blue: Double(b * factor), opacity: Double(a))
+    }
 }
 
-// MARK: - GoodNotes 風ホームライブラリ画面
+// MARK: - GoodNotes 6 風 物理ノート表紙＆冊子サムネイル
+
+private struct NotebookCoverView: View {
+    let note: NoteItem
+    let thumbnail: UIImage
+    let isDark: Bool
+    let hasStrokes: Bool
+    let assignmentSummary: (done: Int, total: Int)?
+    let looseLeafCount: Int
+
+    private var coverHex: String {
+        if let hex = note.coverColorHex, !hex.isEmpty {
+            return hex
+        }
+        let idx = abs(note.id.hashValue) % svpCoverPalette.count
+        return svpCoverPalette[idx].hex
+    }
+
+    var body: some View {
+        if note.hasPDF {
+            pdfBookletView
+        } else if note.isScratchpad {
+            looseLeafSheetView
+        } else {
+            boundNotebookView
+        }
+    }
+
+    /// GoodNotes の「Kada」のような背表紙・ゴムバンド・紙束・星リボン付き物理ノート
+    private var boundNotebookView: some View {
+        let base = Color(hex: coverHex)
+        let strap = base.darkened(by: 0.22)
+        let spine = base.darkened(by: 0.14)
+        let paperEdge = isDark ? Color(white: 0.72) : Color(white: 0.93)
+
+        return GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
+            let r = max(8, w * 0.055)
+            let paperPeek = max(5, w * 0.038)
+            let bandW = max(8, w * 0.068)
+            let bandInset = max(14, w * 0.12)
+
+            ZStack(alignment: .leading) {
+                // 下に重なる白い紙の束（右側から少し覗かせる）
+                RoundedRectangle(cornerRadius: r, style: .continuous)
+                    .fill(paperEdge)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: r, style: .continuous)
+                            .strokeBorder(Color.black.opacity(isDark ? 0.28 : 0.09), lineWidth: 0.6)
+                    )
+                    .frame(width: w - 2, height: h - 3)
+                    .offset(x: 2, y: 1.5)
+                    .shadow(color: Color.black.opacity(isDark ? 0.36 : 0.12), radius: 7, x: 0, y: 4)
+
+                // 表紙本体
+                ZStack(alignment: .topLeading) {
+                    RoundedRectangle(cornerRadius: r, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [base.opacity(0.96), base.darkened(by: 0.05)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+
+                    // 左側の背表紙と折り目の影
+                    HStack(spacing: 0) {
+                        LinearGradient(
+                            colors: [spine.opacity(0.55), spine.opacity(0.18), Color.clear],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                        .frame(width: max(12, w * 0.09))
+                        Rectangle()
+                            .fill(Color.black.opacity(0.08))
+                            .frame(width: 0.75)
+                        Spacer()
+                    }
+
+                    // 右側の縦ゴムバンド（GoodNotes 象徴デザイン）
+                    HStack {
+                        Spacer()
+                        Rectangle()
+                            .fill(
+                                LinearGradient(
+                                    colors: [strap.opacity(0.92), strap],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
+                            )
+                            .frame(width: bandW)
+                            .shadow(color: Color.black.opacity(0.16), radius: 1.5, x: -0.5, y: 0)
+                            .padding(.trailing, bandInset)
+                    }
+
+                    // ノートに書き込みがある場合だけ、中央に小さな白い紙窓プレビュー
+                    if hasStrokes {
+                        Image(uiImage: thumbnail)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: w * 0.56, height: h * 0.44)
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(Color.white.opacity(0.85), lineWidth: 1.5)
+                            )
+                            .shadow(color: Color.black.opacity(0.16), radius: 3, x: 0, y: 2)
+                            .position(x: (w - paperPeek) * 0.42, y: h * 0.48)
+                    }
+
+                    // 左下にさりげなく罫線アイコン（方眼 / ドット / 無地）
+                    VStack {
+                        Spacer()
+                        HStack(spacing: 4) {
+                            Image(systemName: note.paperStyle == .grid ? "square.grid.3x3" : (note.paperStyle == .dots ? "circle.grid.3x3" : "doc"))
+                                .font(.system(size: 10, weight: .semibold))
+                            Text(note.paperStyle.title)
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        .foregroundColor(.white.opacity(0.82))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Color.black.opacity(0.18), in: Capsule())
+                        .padding(.leading, max(10, w * 0.08))
+                        .padding(.bottom, 10)
+                    }
+
+                    // 右上のピン留め星リボンバッジ（GoodNotes 風）
+                    if note.isPinned {
+                        VStack {
+                            HStack {
+                                Spacer()
+                                Image(systemName: "star.fill")
+                                    .font(.system(size: max(12, w * 0.085), weight: .bold))
+                                    .foregroundColor(.white)
+                                    .shadow(color: Color.black.opacity(0.28), radius: 2, x: 0, y: 1)
+                                    .padding(6)
+                                    .background(
+                                        Circle()
+                                            .fill(Color.black.opacity(0.22))
+                                            .overlay(Circle().strokeBorder(Color.white.opacity(0.5), lineWidth: 1))
+                                    )
+                                    .padding(.top, 8)
+                                    .padding(.trailing, max(4, bandInset - bandW * 0.45))
+                            }
+                            Spacer()
+                        }
+                    }
+
+                    // 右下のルーズリーフ枚数タグ
+                    if looseLeafCount > 0 {
+                        VStack {
+                            Spacer()
+                            HStack {
+                                Spacer()
+                                HStack(spacing: 2) {
+                                    Image(systemName: "note.text")
+                                        .font(.system(size: 9, weight: .bold))
+                                    if looseLeafCount > 1 {
+                                        Text("\(looseLeafCount)")
+                                            .font(.system(size: 9, weight: .bold))
+                                    }
+                                }
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3)
+                                .background(Color.teal.opacity(0.92), in: Capsule())
+                                .padding(.trailing, 8)
+                                .padding(.bottom, 10)
+                            }
+                        }
+                    }
+                }
+                .frame(width: w - paperPeek, height: h)
+                .clipShape(RoundedRectangle(cornerRadius: r, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: r, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.75)
+                )
+            }
+        }
+        .aspectRatio(0.76, contentMode: .fit)
+    }
+
+    /// PDF 冊子（重なりページ束＋1ページ目サムネイル＋課題進捗・ルーズリーフ数）
+    private var pdfBookletView: some View {
+        let paperEdge = isDark ? Color(white: 0.24) : Color(white: 0.94)
+        return GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
+            let r = max(8, w * 0.05)
+
+            ZStack(alignment: .leading) {
+                if note.pdfPageCount > 1 {
+                    RoundedRectangle(cornerRadius: r, style: .continuous)
+                        .fill(paperEdge)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: r, style: .continuous)
+                                .strokeBorder(Color.black.opacity(isDark ? 0.35 : 0.10), lineWidth: 0.6)
+                        )
+                        .frame(width: w - 2, height: h - 4)
+                        .offset(x: 4, y: 2)
+                }
+
+                ZStack {
+                    Image(uiImage: thumbnail)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: max(w - 4, 1), height: h)
+                        .clipped()
+
+                    // 上下オーバーレイバッジ
+                    VStack {
+                        HStack(alignment: .top) {
+                            Text("PDF · \(note.pdfPageCount)p")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3)
+                                .background(Color.red.opacity(0.86), in: Capsule())
+
+                            Spacer()
+
+                            if note.isPinned {
+                                Image(systemName: "star.fill")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundColor(.yellow)
+                                    .padding(5)
+                                    .background(Color.black.opacity(0.54), in: Circle())
+                            }
+                        }
+                        .padding(7)
+
+                        Spacer()
+
+                        HStack(alignment: .bottom) {
+                            if let summary = assignmentSummary {
+                                Text("課題 \(summary.done)/\(summary.total)")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3)
+                                    .background(
+                                        (summary.done == summary.total ? Color.green : Color.accentColor).opacity(0.92),
+                                        in: Capsule()
+                                    )
+                            }
+                            Spacer()
+                            if looseLeafCount > 0 {
+                                HStack(spacing: 2) {
+                                    Image(systemName: "note.text")
+                                        .font(.system(size: 9, weight: .bold))
+                                    Text("\(looseLeafCount)")
+                                        .font(.system(size: 9, weight: .bold))
+                                }
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3)
+                                .background(Color.teal.opacity(0.92), in: Capsule())
+                            }
+                        }
+                        .padding(7)
+                    }
+                }
+                .frame(width: max(w - 4, 1), height: h)
+                .clipShape(RoundedRectangle(cornerRadius: r, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: r, style: .continuous)
+                        .strokeBorder(isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.10), lineWidth: 0.75)
+                )
+                .shadow(color: Color.black.opacity(isDark ? 0.36 : 0.12), radius: 7, x: 0, y: 4)
+            }
+        }
+        .aspectRatio(0.76, contentMode: .fit)
+    }
+
+    /// ルーズリーフ単体（左穴パンチ＋紙カード）
+    private var looseLeafSheetView: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
+            let r = max(8, w * 0.045)
+
+            ZStack(alignment: .leading) {
+                Image(uiImage: thumbnail)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: w, height: h)
+                    .clipped()
+
+                // 左端のルーズリーフ穴
+                VStack(spacing: h * 0.085) {
+                    ForEach(0..<6, id: \.self) { _ in
+                        Circle()
+                            .fill(isDark ? Color(red: 0.08, green: 0.085, blue: 0.095) : Color(uiColor: .systemGroupedBackground))
+                            .frame(width: max(6, w * 0.042), height: max(6, w * 0.042))
+                            .overlay(
+                                Circle()
+                                    .strokeBorder(Color.black.opacity(isDark ? 0.35 : 0.14), lineWidth: 0.6)
+                            )
+                    }
+                }
+                .padding(.leading, max(7, w * 0.048))
+
+                VStack {
+                    HStack {
+                        Spacer()
+                        Text("ルーズリーフ")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .background(Color.teal.opacity(0.90), in: Capsule())
+                    }
+                    .padding(7)
+                    Spacer()
+                }
+            }
+            .frame(width: w, height: h)
+            .clipShape(RoundedRectangle(cornerRadius: r, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: r, style: .continuous)
+                    .strokeBorder(isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.10), lineWidth: 0.75)
+            )
+            .shadow(color: Color.black.opacity(isDark ? 0.32 : 0.10), radius: 6, x: 0, y: 3)
+        }
+        .aspectRatio(0.76, contentMode: .fit)
+    }
+}
+
+// MARK: - GoodNotes 6 風 フォルダアイコンタイル
+
+private struct GoodNotesFolderTile: View {
+    let color: Color
+    let count: Int
+    let isDark: Bool
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
+            let tabH = h * 0.16
+            let bodyTop = tabH * 0.55
+
+            ZStack(alignment: .topLeading) {
+                // 後ろのフォルダ耳タブ
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(color.darkened(by: 0.14))
+                    .frame(width: w * 0.42, height: tabH * 1.45)
+                    .padding(.leading, 2)
+
+                // 白い中紙がわずかに覗く
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(isDark ? Color(white: 0.82) : Color.white)
+                    .frame(width: w * 0.86, height: h * 0.25)
+                    .offset(x: w * 0.07, y: bodyTop - 3)
+
+                // フォルダ前面
+                ZStack(alignment: .bottomTrailing) {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [color.opacity(0.95), color.darkened(by: 0.08)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.24), lineWidth: 0.75)
+                        )
+                        .shadow(color: Color.black.opacity(isDark ? 0.32 : 0.12), radius: 6, x: 0, y: 3)
+
+                    Text("\(count)")
+                        .font(.caption2.weight(.bold))
+                        .foregroundColor(.white.opacity(0.92))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Color.black.opacity(0.20), in: Capsule())
+                        .padding(8)
+                }
+                .frame(width: w, height: h - bodyTop)
+                .offset(y: bodyTop)
+            }
+        }
+        .aspectRatio(1.18, contentMode: .fit)
+    }
+}
+
+// MARK: - GoodNotes 6 風ホームライブラリ画面
 
 struct LibraryView: View {
     @ObservedObject var store: NoteStore
     let effectiveIsDark: Bool
     let onOpenNote: (UUID) -> Void
+    let onOpenAssignment: (UUID, AssignmentItem) -> Void
     let onOpenWebOnly: () -> Void
     let onOpenSettings: () -> Void
 
+    @State private var activeTab: LibrarySidebarTab = .documents
     @State private var currentFolderID: UUID? = nil
+    @State private var isSidebarVisible: Bool = true
+    @State private var isSearchExpanded: Bool = false
     @State private var searchText: String = ""
     @State private var sortOrder: LibrarySortOrder = .updated
-    @State private var filter: LibraryFilter = .all
+    @State private var isListMode: Bool = false
 
     // モーダル / アラート状態
     @State private var showPDFImporter = false
@@ -108,25 +521,36 @@ struct LibraryView: View {
     @State private var deleteNoteTarget: NoteItem? = nil
 
     private let darkBg = Color(red: 0.078, green: 0.082, blue: 0.090)
+    private let darkSidebarBg = Color(red: 0.102, green: 0.108, blue: 0.120)
+    private let lightSidebarBg = Color(red: 0.933, green: 0.953, blue: 0.969)
+    private let goodNotesBlue = Color(red: 0.04, green: 0.45, blue: 0.88)
 
     private var currentFolder: NoteFolder? {
         guard let fid = currentFolderID else { return nil }
         return store.folders.first(where: { $0.id == fid })
     }
 
-    private var hasAnyLooseLeaf: Bool {
-        store.notes.contains(where: { $0.isScratchpad })
+    private var undoneEntries: [(note: NoteItem, item: AssignmentItem, doneCount: Int, totalCount: Int)] {
+        store.undoneAssignments()
     }
 
-    private var availableFilters: [LibraryFilter] {
-        if hasAnyLooseLeaf {
-            return LibraryFilter.allCases
+    private var looseLeafCountAll: Int {
+        store.notes.filter(\.isScratchpad).count
+    }
+
+    private var favoriteCount: Int {
+        store.notes.filter { !$0.isScratchpad && $0.isPinned }.count
+    }
+
+    private var pageTitle: String {
+        if let folder = currentFolder {
+            return folder.name
         }
-        return LibraryFilter.allCases.filter { $0 != .looseLeaf }
+        return activeTab.title
     }
 
     private var visibleFolders: [NoteFolder] {
-        guard currentFolderID == nil, filter == .all else { return [] }
+        guard activeTab == .documents, currentFolderID == nil else { return [] }
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let base = q.isEmpty ? store.folders : store.folders.filter { $0.name.lowercased().contains(q) }
         return base.sorted { lhs, rhs in
@@ -142,35 +566,24 @@ struct LibraryView: View {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
         var list = store.notes.filter { note in
-            if filter == .looseLeaf {
-                guard note.isScratchpad else { return false }
-            } else {
-                // ルート・通常フィルタではルーズリーフは親ノートにネスト（検索時はヒットさせる）
-                if note.isScratchpad && q.isEmpty {
-                    return false
+            switch activeTab {
+            case .documents:
+                if note.isScratchpad && q.isEmpty { return false }
+                if let fid = currentFolderID, q.isEmpty {
+                    guard note.folderID == fid else { return false }
+                } else if currentFolderID == nil && q.isEmpty {
+                    guard note.folderID == nil || !store.folders.contains(where: { $0.id == note.folderID }) else {
+                        return false
+                    }
                 }
-            }
-
-            if let fid = currentFolderID, q.isEmpty {
-                guard note.folderID == fid else { return false }
-            } else if currentFolderID == nil && filter == .all && q.isEmpty {
-                // ルートの「すべて」ではフォルダ未分類のみを直下表示
-                guard note.folderID == nil || !store.folders.contains(where: { $0.id == note.folderID }) else {
-                    return false
-                }
-            }
-
-            switch filter {
-            case .all:
-                break
-            case .pdf:
+            case .favorites:
+                if note.isScratchpad || !note.isPinned { return false }
+            case .pdfs:
                 if !note.hasPDF { return false }
-            case .note:
-                if note.hasPDF || note.isScratchpad { return false }
-            case .pinned:
-                if !note.isPinned { return false }
             case .looseLeaf:
                 if !note.isScratchpad { return false }
+            case .assignments:
+                return false
             }
 
             if !q.isEmpty {
@@ -196,52 +609,51 @@ struct LibraryView: View {
     }
 
     private var gridColumns: [GridItem] {
-        [GridItem(.adaptive(minimum: 158, maximum: 214), spacing: 18, alignment: .top)]
-    }
-
-    private var folderColumns: [GridItem] {
-        [GridItem(.adaptive(minimum: 168, maximum: 240), spacing: 14, alignment: .top)]
-    }
-
-    private var headerCountText: String {
-        let count = visibleNotes.count
-        let folderCount = visibleFolders.count
-        if folderCount > 0 {
-            return "\(folderCount) フォルダ · \(count) 件"
-        }
-        return "\(count) 件"
+        [GridItem(.adaptive(minimum: 152, maximum: 192), spacing: 26, alignment: .top)]
     }
 
     var body: some View {
-        ZStack(alignment: .top) {
-            (effectiveIsDark ? darkBg : Color(uiColor: .systemGroupedBackground))
-                .ignoresSafeArea()
+        GeometryReader { geo in
+            let isCompact = geo.size.width < 680
+            let showSidebarPane = isSidebarVisible && !isCompact
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    filterRow
-
-                    if !visibleFolders.isEmpty {
-                        folderSection
+            ZStack(alignment: .leading) {
+                HStack(spacing: 0) {
+                    if showSidebarPane {
+                        sidebarView(isCompactOverlay: false)
+                            .frame(width: 248)
+                            .transition(.move(edge: .leading).combined(with: .opacity))
                     }
 
-                    documentsSection
+                    mainContentArea(isCompact: isCompact, sidebarShowing: showSidebarPane)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 82)
-                .padding(.bottom, 48)
-            }
 
-            topBar
+                // コンパクト幅（縦向き iPhone 等）でサイドバーを開いたときのオーバーレイ
+                if isCompact && isSidebarVisible {
+                    Color.black.opacity(0.28)
+                        .ignoresSafeArea()
+                        .onTapGesture {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                isSidebarVisible = false
+                            }
+                        }
+                    sidebarView(isCompactOverlay: true)
+                        .frame(width: 256)
+                        .shadow(color: .black.opacity(0.22), radius: 18, x: 4, y: 0)
+                        .transition(.move(edge: .leading))
+                }
+            }
+            .onAppear {
+                if isCompact {
+                    isSidebarVisible = false
+                }
+            }
         }
+        .background(effectiveIsDark ? darkBg : Color.white)
         .onChange(of: store.folders) { folders in
             if let fid = currentFolderID, !folders.contains(where: { $0.id == fid }) {
                 currentFolderID = nil
-            }
-        }
-        .onChange(of: hasAnyLooseLeaf) { exists in
-            if !exists && filter == .looseLeaf {
-                filter = .all
             }
         }
         .fileImporter(
@@ -272,9 +684,7 @@ struct LibraryView: View {
         }
         .alert("新規フォルダ", isPresented: $showNewFolderAlert) {
             TextField("フォルダ名（例: 数学I・A）", text: $newFolderName)
-            Button("キャンセル", role: .cancel) {
-                newFolderName = ""
-            }
+            Button("キャンセル", role: .cancel) { newFolderName = "" }
             Button("作成") {
                 _ = store.addFolder(name: newFolderName, colorHex: newFolderColorHex)
                 newFolderName = ""
@@ -312,7 +722,7 @@ struct LibraryView: View {
             }
             Button("キャンセル", role: .cancel) { deleteFolderTarget = nil }
         } message: {
-            Text(deleteFolderTarget.map { "「\($0.name)」を削除します。中のノートや PDF はルートへ戻ります。" } ?? "")
+            Text(deleteFolderTarget.map { "「\($0.name)」を削除します。中のノートや PDF は書類ルートへ戻ります。" } ?? "")
         }
         .alert("タイトルを変更", isPresented: Binding(
             get: { renameNoteTarget != nil },
@@ -347,373 +757,359 @@ struct LibraryView: View {
         }
     }
 
-    // MARK: 上部フロートバー
+    // MARK: 左サイドバー（GoodNotes 6 風）
 
-    private var topBar: some View {
-        HStack(spacing: 10) {
-            // 左: タイトル or フォルダ戻る
-            SVPGlassContainer(spacing: 10) {
-                HStack(spacing: 8) {
-                    if let folder = currentFolder {
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                currentFolderID = nil
-                            }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "chevron.left")
-                                    .font(.subheadline.weight(.semibold))
-                                Text("ライブラリ")
-                                    .font(.subheadline.weight(.semibold))
-                            }
-                            .padding(.horizontal, 12)
-                            .frame(height: 40)
-                            .foregroundColor(.primary)
-                            .contentShape(Capsule())
-                        }
-                        .buttonStyle(SVPTapButtonStyle())
-                        .svpGlassCapsule(interactive: true)
-
-                        HStack(spacing: 6) {
-                            Image(systemName: "folder.fill")
-                                .foregroundColor(Color(hex: folder.colorHex))
-                                .font(.headline)
-                            Text(folder.name)
-                                .font(.title3.weight(.bold))
-                                .lineLimit(1)
-                        }
-                    } else {
-                        HStack(spacing: 8) {
-                            Image(systemName: "books.vertical.fill")
-                                .font(.title3.weight(.semibold))
-                                .foregroundColor(.accentColor)
-                            Text("ライブラリ")
-                                .font(.title2.weight(.bold))
-                        }
-                    }
-
-                    Text(headerCountText)
-                        .font(.caption.weight(.medium))
-                        .foregroundColor(.secondary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
-                        .lineLimit(1)
-                }
-            }
-
-            Spacer(minLength: 8)
-
-            // 検索カプセル
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .font(.subheadline)
-                    .foregroundColor(.secondary)
-                TextField("検索", text: $searchText)
-                    .font(.subheadline)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled(true)
-                    .frame(minWidth: 90, maxWidth: 200)
-                if !searchText.isEmpty {
-                    Button {
-                        searchText = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.subheadline)
-                            .foregroundColor(.secondary)
-                    }
-                    .buttonStyle(SVPTapButtonStyle())
-                }
-            }
-            .padding(.horizontal, 12)
-            .frame(height: 40)
-            .svpGlassCapsule(interactive: false)
-
-            // 右アクション群
-            SVPGlassContainer(spacing: 8) {
-                HStack(spacing: 4) {
-                    // 並び替え
-                    Menu {
-                        ForEach(LibrarySortOrder.allCases) { order in
-                            Button {
-                                sortOrder = order
-                            } label: {
-                                if sortOrder == order {
-                                    Label(order.label, systemImage: "checkmark")
-                                } else {
-                                    Label(order.label, systemImage: order.symbolName)
-                                }
-                            }
-                        }
-                    } label: {
-                        Image(systemName: "arrow.up.arrow.down")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(width: 36, height: 36)
-                            .foregroundColor(.primary)
-                            .contentShape(Circle())
-                    }
-                    .accessibilityLabel("並び替え")
-
-                    // 教材だけ開く
-                    Button {
-                        onOpenWebOnly()
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "safari")
-                                .font(.subheadline.weight(.semibold))
-                            Text("教材")
-                                .font(.subheadline.weight(.semibold))
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-                        .padding(.horizontal, 10)
-                        .frame(height: 36)
-                        .foregroundColor(.primary)
-                        .contentShape(Capsule())
-                    }
-                    .buttonStyle(SVPTapButtonStyle())
-                    .accessibilityLabel("教材だけ開く")
-
-                    // 設定
-                    Button {
-                        onOpenSettings()
-                    } label: {
-                        Image(systemName: "gearshape")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(width: 36, height: 36)
-                            .foregroundColor(.primary)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(SVPTapButtonStyle())
-                    .accessibilityLabel("設定")
-                }
-                .padding(.horizontal, 6)
-                .frame(height: 40)
-                .svpGlassCapsule(interactive: true)
-            }
-        }
-        .padding(.horizontal, 20)
-        .frame(height: 64)
-        .background {
-            ZStack(alignment: .bottom) {
-                Rectangle()
-                    .fill(.ultraThinMaterial)
-                    .overlay(
-                        (effectiveIsDark ? Color(red: 0.08, green: 0.085, blue: 0.095) : Color.white)
-                            .opacity(effectiveIsDark ? 0.56 : 0.62)
-                    )
-                Rectangle()
-                    .fill(effectiveIsDark ? Color.white.opacity(0.10) : Color.black.opacity(0.08))
-                    .frame(height: 0.5)
-            }
-            .ignoresSafeArea(.container, edges: .top)
-            .allowsHitTesting(false)
-        }
-    }
-
-    // MARK: フィルタチップ
-
-    private var filterRow: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(availableFilters) { item in
-                    let isSelected = (filter == item)
-                    Button {
-                        withAnimation(.easeOut(duration: 0.16)) {
-                            filter = item
-                        }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: item.symbolName)
-                                .font(.caption.weight(.semibold))
-                            Text(item.label)
-                                .font(.subheadline.weight(isSelected ? .semibold : .medium))
-                                .lineLimit(1)
-                        }
-                        .padding(.horizontal, 13)
-                        .frame(height: 34)
-                        .background(
-                            isSelected
-                                ? Color.accentColor
-                                : (effectiveIsDark ? Color.white.opacity(0.08) : Color(uiColor: .secondarySystemGroupedBackground)),
-                            in: Capsule()
-                        )
-                        .foregroundColor(isSelected ? .white : .primary)
-                        .overlay(
-                            Capsule()
-                                .strokeBorder(
-                                    isSelected
-                                        ? Color.clear
-                                        : (effectiveIsDark ? Color.white.opacity(0.10) : Color.black.opacity(0.06)),
-                                    lineWidth: 0.5
-                                )
-                        )
-                    }
-                    .buttonStyle(SVPTapButtonStyle())
-                }
-            }
-        }
-    }
-
-    // MARK: フォルダセクション
-
-    private var folderSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+    private func sidebarView(isCompactOverlay: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            // 上端トグルボタン
             HStack {
-                Text("フォルダ")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundColor(.secondary)
                 Spacer()
                 Button {
-                    newFolderName = ""
-                    newFolderColorHex = NoteFolder.palette[store.folders.count % NoteFolder.palette.count].hex
-                    showNewFolderAlert = true
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        isSidebarVisible = false
+                    }
                 } label: {
-                    Label("追加", systemImage: "folder.badge.plus")
-                        .font(.footnote.weight(.semibold))
+                    Image(systemName: "sidebar.left")
+                        .font(.body.weight(.medium))
+                        .foregroundColor(.primary)
+                        .frame(width: 38, height: 38)
+                        .background(
+                            effectiveIsDark ? Color.white.opacity(0.08) : Color.white,
+                            in: Circle()
+                        )
+                        .shadow(color: .black.opacity(effectiveIsDark ? 0.25 : 0.08), radius: 4, x: 0, y: 1)
                 }
                 .buttonStyle(SVPTapButtonStyle())
+                .accessibilityLabel("サイドバーを閉じる")
+            }
+            .padding(.top, 12)
+            .padding(.trailing, 14)
+            .padding(.bottom, 10)
+
+            ForEach(LibrarySidebarTab.allCases) { tab in
+                let isSelected = (activeTab == tab && currentFolderID == nil)
+                let badgeCount: Int? = {
+                    switch tab {
+                    case .assignments: return undoneEntries.isEmpty ? nil : undoneEntries.count
+                    case .favorites: return favoriteCount > 0 ? favoriteCount : nil
+                    case .looseLeaf: return looseLeafCountAll > 0 ? looseLeafCountAll : nil
+                    default: return nil
+                    }
+                }()
+                Button {
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        activeTab = tab
+                        currentFolderID = nil
+                        if isCompactOverlay {
+                            isSidebarVisible = false
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: tab.symbolName)
+                            .font(.body.weight(.medium))
+                            .foregroundColor(
+                                isSelected
+                                    ? (tab == .documents ? goodNotesBlue : .accentColor)
+                                    : (tab == .assignments && !undoneEntries.isEmpty ? .orange : .primary.opacity(0.85))
+                            )
+                            .frame(width: 24)
+                        Text(tab.title)
+                            .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                            .foregroundColor(.primary)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        if let badge = badgeCount {
+                            Text("\(badge)")
+                                .font(.caption2.weight(.bold))
+                                .foregroundColor(tab == .assignments ? .white : .secondary)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(
+                                    tab == .assignments
+                                        ? Color.orange
+                                        : (effectiveIsDark ? Color.white.opacity(0.10) : Color.black.opacity(0.07)),
+                                    in: Capsule()
+                                )
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .frame(height: 44)
+                    .background(
+                        isSelected
+                            ? (effectiveIsDark ? Color.white.opacity(0.11) : Color.black.opacity(0.07))
+                            : Color.clear,
+                        in: Capsule()
+                    )
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(SVPTapButtonStyle())
+                .padding(.horizontal, 12)
             }
 
-            LazyVGrid(columns: folderColumns, spacing: 12) {
-                ForEach(visibleFolders) { folder in
-                    folderCard(folder)
+            Spacer()
+
+            // 下部: 教材だけ開くショートカット
+            Divider()
+                .padding(.horizontal, 18)
+                .padding(.vertical, 6)
+
+            Button {
+                if isCompactOverlay { isSidebarVisible = false }
+                onOpenWebOnly()
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "safari")
+                        .font(.body.weight(.medium))
+                        .foregroundColor(.accentColor)
+                        .frame(width: 24)
+                    Text("教材だけ開く")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundColor(.primary)
+                    Spacer()
                 }
+                .padding(.horizontal, 14)
+                .frame(height: 42)
+                .contentShape(Capsule())
             }
+            .buttonStyle(SVPTapButtonStyle())
+            .padding(.horizontal, 12)
+            .padding(.bottom, 18)
+        }
+        .background(
+            (effectiveIsDark ? darkSidebarBg : lightSidebarBg)
+                .ignoresSafeArea()
+        )
+        .overlay(alignment: .trailing) {
+            Rectangle()
+                .fill(effectiveIsDark ? Color.white.opacity(0.07) : Color.black.opacity(0.06))
+                .frame(width: 0.5)
+                .ignoresSafeArea()
         }
     }
 
-    private func folderCard(_ folder: NoteFolder) -> some View {
-        let tint = Color(hex: folder.colorHex)
-        let count = store.noteCount(in: folder.id)
-        return Button {
-            withAnimation(.easeInOut(duration: 0.2)) {
-                currentFolderID = folder.id
-            }
-        } label: {
-            HStack(spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(tint.opacity(effectiveIsDark ? 0.22 : 0.14))
-                        .frame(width: 44, height: 44)
-                    Image(systemName: "folder.fill")
-                        .font(.title3.weight(.semibold))
-                        .foregroundColor(tint)
-                }
+    // MARK: 右メイン領域（GoodNotes 6 風）
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(folder.name)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundColor(.primary)
-                        .lineLimit(1)
-                    Text("\(count) 件")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(
-                effectiveIsDark ? Color.white.opacity(0.06) : Color(uiColor: .secondarySystemGroupedBackground),
-                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(effectiveIsDark ? Color.white.opacity(0.09) : Color.black.opacity(0.05), lineWidth: 0.5)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        }
-        .buttonStyle(SVPTapButtonStyle())
-        .contextMenu {
-            Button {
-                currentFolderID = folder.id
-            } label: {
-                Label("開く", systemImage: "folder")
-            }
-            Button {
-                renameFolderText = folder.name
-                renameFolderTarget = folder
-            } label: {
-                Label("名前を変更", systemImage: "pencil")
-            }
-            Menu {
-                ForEach(NoteFolder.palette, id: \.hex) { entry in
+    private func mainContentArea(isCompact: Bool, sidebarShowing: Bool) -> some View {
+        VStack(spacing: 0) {
+            // 右上ユーティリティバー
+            HStack(spacing: 10) {
+                if !sidebarShowing {
                     Button {
-                        store.setFolderColor(entry.hex, for: folder.id)
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            isSidebarVisible = true
+                        }
                     } label: {
-                        HStack {
-                            Text(entry.name)
-                            if folder.colorHex.caseInsensitiveCompare(entry.hex) == .orderedSame {
-                                Image(systemName: "checkmark")
+                        Image(systemName: "sidebar.left")
+                            .font(.body.weight(.medium))
+                            .foregroundColor(.primary)
+                            .frame(width: 38, height: 38)
+                            .background(
+                                effectiveIsDark ? Color.white.opacity(0.08) : Color(uiColor: .secondarySystemBackground),
+                                in: Circle()
+                            )
+                    }
+                    .buttonStyle(SVPTapButtonStyle())
+                    .accessibilityLabel("サイドバーを開く")
+                }
+
+                Spacer(minLength: 8)
+
+                if isSearchExpanded {
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                        TextField("タイトル・PDF名で検索", text: $searchText)
+                            .font(.subheadline)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled(true)
+                            .frame(minWidth: 110, maxWidth: 230)
+                        Button {
+                            searchText = ""
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                isSearchExpanded = false
                             }
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.subheadline)
+                                .foregroundColor(.secondary)
+                        }
+                        .buttonStyle(SVPTapButtonStyle())
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(height: 36)
+                    .background(
+                        effectiveIsDark ? Color.white.opacity(0.09) : Color(uiColor: .secondarySystemBackground),
+                        in: Capsule()
+                    )
+                    .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .trailing)))
+                } else {
+                    Button {
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            isSearchExpanded = true
+                        }
+                    } label: {
+                        Image(systemName: "magnifyingglass")
+                            .font(.body.weight(.medium))
+                            .foregroundColor(.primary)
+                            .frame(width: 36, height: 36)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(SVPTapButtonStyle())
+                    .accessibilityLabel("検索")
+                }
+
+                Button {
+                    onOpenWebOnly()
+                } label: {
+                    Image(systemName: "safari")
+                        .font(.body.weight(.medium))
+                        .foregroundColor(.primary)
+                        .frame(width: 36, height: 36)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(SVPTapButtonStyle())
+                .accessibilityLabel("教材だけ開く")
+
+                Button {
+                    onOpenSettings()
+                } label: {
+                    Image(systemName: "gearshape")
+                        .font(.body.weight(.medium))
+                        .foregroundColor(.primary)
+                        .frame(width: 36, height: 36)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(SVPTapButtonStyle())
+                .accessibilityLabel("設定")
+            }
+            .padding(.horizontal, isCompact ? 18 : 30)
+            .padding(.top, 12)
+            .padding(.bottom, 6)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    // でっかい GoodNotes 風見出し
+                    HStack(alignment: .center, spacing: 10) {
+                        if currentFolder != nil {
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.18)) {
+                                    currentFolderID = nil
+                                }
+                            } label: {
+                                Image(systemName: "chevron.left")
+                                    .font(.title3.weight(.bold))
+                                    .foregroundColor(.secondary)
+                                    .frame(width: 32, height: 32)
+                                    .contentShape(Circle())
+                            }
+                            .buttonStyle(SVPTapButtonStyle())
+                        }
+                        Text(pageTitle)
+                            .font(.system(size: isCompact ? 28 : 34, weight: .bold))
+                            .foregroundColor(.primary)
+                            .lineLimit(1)
+                        Spacer()
+                    }
+
+                    // サブ操作行（左: 並び替え・フィルタ / 右: 青い + 新規 カプセル + グリッド/リスト切替）
+                    if activeTab != .assignments {
+                        HStack(spacing: 12) {
+                            Menu {
+                                ForEach(LibrarySortOrder.allCases) { order in
+                                    Button {
+                                        sortOrder = order
+                                    } label: {
+                                        if sortOrder == order {
+                                            Label(order.label, systemImage: "checkmark")
+                                        } else {
+                                            Label(order.label, systemImage: order.symbolName)
+                                        }
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "line.3.horizontal.decrease")
+                                        .font(.subheadline.weight(.medium))
+                                    Text(sortOrder == .updated ? "すべて" : sortOrder.label)
+                                        .font(.subheadline.weight(.medium))
+                                }
+                                .foregroundColor(.primary)
+                                .padding(.vertical, 6)
+                                .contentShape(Rectangle())
+                            }
+
+                            Spacer()
+
+                            newActionMenu
+
+                            Rectangle()
+                                .fill(effectiveIsDark ? Color.white.opacity(0.14) : Color.black.opacity(0.12))
+                                .frame(width: 1, height: 22)
+
+                            Button {
+                                withAnimation(.easeOut(duration: 0.16)) {
+                                    isListMode.toggle()
+                                }
+                            } label: {
+                                Image(systemName: isListMode ? "square.grid.2x2" : "list.bullet")
+                                    .font(.body.weight(.medium))
+                                    .foregroundColor(.primary)
+                                    .frame(width: 34, height: 34)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(SVPTapButtonStyle())
+                            .accessibilityLabel(isListMode ? "グリッド表示に切替" : "リスト表示に切替")
+                        }
+                    }
+
+                    // 未完了の課題タブ or 書類ルート最上部の未完了の課題ボード
+                    if activeTab == .assignments {
+                        fullAssignmentsList
+                    } else {
+                        if activeTab == .documents && currentFolderID == nil && searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            undoneAssignmentsStrip
+                        }
+
+                        if visibleFolders.isEmpty && visibleNotes.isEmpty {
+                            emptyDocumentsState
+                        } else if isListMode {
+                            documentsListView
+                        } else {
+                            documentsGridView
                         }
                     }
                 }
-            } label: {
-                Label("色を変更", systemImage: "paintpalette")
-            }
-            Divider()
-            Button(role: .destructive) {
-                deleteFolderTarget = folder
-            } label: {
-                Label("削除", systemImage: "trash")
+                .padding(.horizontal, isCompact ? 18 : 30)
+                .padding(.top, 8)
+                .padding(.bottom, 48)
             }
         }
     }
 
-    // MARK: ドキュメントグリッド
+    // MARK: GoodNotes 風「+ 新規」青いカプセルボタン
 
-    private var documentsSection: some View {
-        let showNewTile = searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && filter != .looseLeaf
-        return VStack(alignment: .leading, spacing: 12) {
-            if !visibleFolders.isEmpty {
-                Text("ノート・PDF")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundColor(.secondary)
-            }
-
-            if visibleNotes.isEmpty && !showNewTile {
-                emptySearchState
-            } else {
-                LazyVGrid(columns: gridColumns, spacing: 20) {
-                    if showNewTile {
-                        newItemTile
-                    }
-
-                    ForEach(visibleNotes) { note in
-                        documentCard(note)
-                    }
-                }
-
-                if visibleNotes.isEmpty && showNewTile {
-                    emptyHintBanner
-                }
-            }
-        }
-    }
-
-    private var newItemTile: some View {
+    private var newActionMenu: some View {
         Menu {
             Section("新しいノート") {
                 Button {
                     let id = store.addNote(paperStyle: .grid, folderID: currentFolderID)
                     onOpenNote(id)
                 } label: {
-                    Label("新規ノート（方眼）", systemImage: "square.grid.3x3")
+                    Label("ノート（方眼）", systemImage: "square.grid.3x3")
                 }
                 Button {
                     let id = store.addNote(paperStyle: .dots, folderID: currentFolderID)
                     onOpenNote(id)
                 } label: {
-                    Label("新規ノート（ドット）", systemImage: "circle.grid.3x3")
+                    Label("ノート（ドット）", systemImage: "circle.grid.3x3")
                 }
                 Button {
                     let id = store.addNote(paperStyle: .plain, folderID: currentFolderID)
                     onOpenNote(id)
                 } label: {
-                    Label("新規ノート（無地）", systemImage: "doc")
+                    Label("ノート（無地）", systemImage: "doc")
                 }
             }
             Divider()
@@ -722,314 +1118,660 @@ struct LibraryView: View {
             } label: {
                 Label("PDF を読み込む…", systemImage: "doc.badge.plus")
             }
-            if currentFolderID == nil {
+            if activeTab == .documents && currentFolderID == nil {
                 Button {
                     newFolderName = ""
                     newFolderColorHex = NoteFolder.palette[store.folders.count % NoteFolder.palette.count].hex
                     showNewFolderAlert = true
                 } label: {
-                    Label("新規フォルダ", systemImage: "folder.badge.plus")
+                    Label("フォルダ", systemImage: "folder.badge.plus")
                 }
             }
         } label: {
-            VStack(spacing: 10) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(effectiveIsDark ? Color.white.opacity(0.035) : Color.white.opacity(0.55))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .strokeBorder(
-                                    Color.accentColor.opacity(effectiveIsDark ? 0.52 : 0.45),
-                                    style: StrokeStyle(lineWidth: 1.5, dash: [6, 5])
-                                )
-                        )
-                        .aspectRatio(0.75, contentMode: .fit)
-
-                    VStack(spacing: 10) {
-                        ZStack {
-                            Circle()
-                                .fill(Color.accentColor.opacity(effectiveIsDark ? 0.22 : 0.12))
-                                .frame(width: 52, height: 52)
-                            Image(systemName: "plus")
-                                .font(.title2.weight(.semibold))
-                                .foregroundColor(.accentColor)
-                        }
-                        Text("新規")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundColor(.accentColor)
-                        Text("ノート / PDF / フォルダ")
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-                    }
-                }
-
-                VStack(spacing: 2) {
-                    Text("作成・読み込み")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundColor(.primary)
-                        .lineLimit(1)
-                    Text("タップして選択")
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                }
+            HStack(spacing: 5) {
+                Image(systemName: "plus")
+                    .font(.subheadline.weight(.bold))
+                Text("新規")
+                    .font(.subheadline.weight(.bold))
             }
-            .contentShape(Rectangle())
+            .foregroundColor(.white)
+            .padding(.horizontal, 16)
+            .frame(height: 36)
+            .background(goodNotesBlue, in: Capsule())
+            .shadow(color: goodNotesBlue.opacity(0.28), radius: 5, x: 0, y: 2)
         }
         .buttonStyle(SVPTapButtonStyle())
     }
 
-    private func documentCard(_ note: NoteItem) -> some View {
-        // サムネイル更新バージョンを購読
-        let _ = store.thumbnailVersion
-        let thumb = store.thumbnail(for: note, isDark: effectiveIsDark)
-        let linkedLooseLeaf = note.isScratchpad ? nil : store.scratchpad(for: note.id)
-        let assignmentSummary: (done: Int, total: Int)? = {
-            guard note.hasPDF, let items = note.pdfAssignmentItems, !items.isEmpty else { return nil }
-            let done = items.filter { $0.isDone }.count
-            return (done, items.count)
-        }()
-        let showFolderChip = (currentFolderID == nil && !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            || (filter != .all && note.folderID != nil)
-        let folderName = showFolderChip ? store.folderName(for: note.folderID) : nil
+    // MARK: 未完了の課題ストリップ（書類ルート最上部）
 
-        return Button {
-            onOpenNote(note.id)
-        } label: {
-            VStack(alignment: .center, spacing: 8) {
-                ZStack {
-                    Image(uiImage: thumb)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(maxWidth: .infinity)
-                        .aspectRatio(0.75, contentMode: .fit)
-                        .clipped()
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .strokeBorder(
-                                    effectiveIsDark ? Color.white.opacity(0.14) : Color.black.opacity(0.08),
-                                    lineWidth: 0.75
-                                )
-                        )
-                        .shadow(
-                            color: Color.black.opacity(effectiveIsDark ? 0.38 : 0.10),
-                            radius: effectiveIsDark ? 10 : 6,
-                            x: 0,
-                            y: 4
-                        )
+    @ViewBuilder
+    private var undoneAssignmentsStrip: some View {
+        let undone = undoneEntries
+        if !undone.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Text("未完了の課題")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundColor(.primary)
+                    Text("残り \(undone.count) 問")
+                        .font(.caption2.weight(.bold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Color.orange, in: Capsule())
 
-                    // オーバーレイバッジ群
-                    VStack {
-                        HStack(alignment: .top) {
-                            // 左上: PDF / ルーズリーフ / 罫線
-                            Group {
-                                if note.hasPDF {
-                                    Text("PDF · \(note.pdfPageCount)p")
-                                        .foregroundColor(.white)
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 3)
-                                        .background(Color.red.opacity(0.86), in: Capsule())
-                                } else if note.isScratchpad {
-                                    Text("ルーズリーフ")
-                                        .foregroundColor(.white)
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 3)
-                                        .background(Color.teal.opacity(0.88), in: Capsule())
-                                } else {
-                                    Text(note.paperStyle.title)
-                                        .foregroundColor(.white)
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 3)
-                                        .background(Color.black.opacity(0.54), in: Capsule())
-                                }
-                            }
-                            .font(.caption2.weight(.bold))
+                    Spacer()
 
-                            Spacer(minLength: 4)
-
-                            if note.isPinned {
-                                Image(systemName: "star.fill")
-                                    .font(.caption2.weight(.bold))
-                                    .foregroundColor(.yellow)
-                                    .padding(5)
-                                    .background(Color.black.opacity(0.56), in: Circle())
+                    if undone.count > 4 {
+                        Button("すべて見る") {
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                activeTab = .assignments
                             }
                         }
-                        .padding(8)
+                        .font(.caption.weight(.semibold))
+                    }
 
-                        Spacer()
-
-                        HStack(alignment: .bottom) {
-                            if let summary = assignmentSummary {
-                                Text("課題 \(summary.done)/\(summary.total)")
+                    if let first = undone.first {
+                        Button {
+                            onOpenAssignment(first.note.id, first.item)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "play.fill")
                                     .font(.caption2.weight(.bold))
-                                    .foregroundColor(.white)
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 3)
-                                    .background(
-                                        (summary.done == summary.total ? Color.green : Color.accentColor).opacity(0.90),
-                                        in: Capsule()
-                                    )
+                                Text("続きから")
+                                    .font(.caption.weight(.bold))
                             }
-
-                            Spacer(minLength: 4)
-
-                            if linkedLooseLeaf != nil {
-                                Image(systemName: "note.text")
-                                    .font(.caption2.weight(.bold))
-                                    .foregroundColor(.white)
-                                    .padding(5)
-                                    .background(Color.teal.opacity(0.88), in: Circle())
-                                    .accessibilityLabel("ルーズリーフあり")
-                            }
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 11)
+                            .frame(height: 28)
+                            .background(goodNotesBlue, in: Capsule())
                         }
-                        .padding(8)
+                        .buttonStyle(SVPTapButtonStyle())
                     }
                 }
 
-                VStack(spacing: 2) {
-                    Text(note.title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundColor(.primary)
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity)
-
-                    HStack(spacing: 4) {
-                        if let folderName = folderName {
-                            Text(folderName)
-                                .font(.caption2.weight(.medium))
-                                .foregroundColor(.accentColor)
-                                .lineLimit(1)
-                            Text("·")
-                                .font(.caption2)
-                                .foregroundColor(.secondary)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 12) {
+                        ForEach(Array(undone.prefix(12)), id: \.item.id) { entry in
+                            undoneAssignmentCard(entry, cardWidth: 214)
                         }
-                        Text(relativeDateString(note.updatedAt))
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-                            .lineLimit(1)
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+            .padding(14)
+            .background(
+                effectiveIsDark ? Color.white.opacity(0.045) : Color(red: 0.96, green: 0.97, blue: 0.985),
+                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(effectiveIsDark ? Color.white.opacity(0.08) : Color.black.opacity(0.05), lineWidth: 0.75)
+            )
+        }
+    }
+
+    // MARK: 未完了の課題フル一覧（サイドバー「未完了の課題」）
+
+    private var fullAssignmentsList: some View {
+        let undone = undoneEntries
+        return Group {
+            if undone.isEmpty {
+                VStack(spacing: 12) {
+                    Image(systemName: store.hasAnyAssignments ? "checkmark.seal.fill" : "checklist")
+                        .font(.system(size: 44, weight: .light))
+                        .foregroundColor(store.hasAnyAssignments ? .green : .secondary)
+                    Text(store.hasAnyAssignments ? "すべての課題を完了しました！" : "まだ抽出された課題がありません")
+                        .font(.headline)
+                        .foregroundColor(.primary)
+                    Text(store.hasAnyAssignments ? "お疲れさまでした。" : "PDF を開いて下部の「課題」から問題番号を抽出できます。")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 72)
+            } else {
+                VStack(alignment: .leading, spacing: 14) {
+                    if let first = undone.first {
+                        HStack {
+                            Text("残り \(undone.count) 問")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundColor(.secondary)
+                            Spacer()
+                            Button {
+                                onOpenAssignment(first.note.id, first.item)
+                            } label: {
+                                Label("最初の未完了から解く", systemImage: "play.fill")
+                                    .font(.subheadline.weight(.bold))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 16)
+                                    .frame(height: 36)
+                                    .background(goodNotesBlue, in: Capsule())
+                            }
+                            .buttonStyle(SVPTapButtonStyle())
+                        }
+                    }
+
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 220, maximum: 320), spacing: 14, alignment: .top)], spacing: 14) {
+                        ForEach(undone, id: \.item.id) { entry in
+                            undoneAssignmentCard(entry, cardWidth: nil)
+                        }
                     }
                 }
             }
-            .contentShape(Rectangle())
         }
-        .buttonStyle(SVPTapButtonStyle())
+    }
+
+    private func undoneAssignmentCard(
+        _ entry: (note: NoteItem, item: AssignmentItem, doneCount: Int, totalCount: Int),
+        cardWidth: CGFloat?
+    ) -> some View {
+        let item = entry.item
+        let note = entry.note
+        let badgeColor = AssignmentMatcher.kindBadgeColor(forKind: item.kindPart)
+        let leaf = store.scratchpad(for: note.id, assignmentItemID: item.id)
+        let hasWork = leaf.map { store.hasStrokes(for: $0.id) } ?? false
+        let progress = entry.totalCount > 0 ? Double(entry.doneCount) / Double(entry.totalCount) : 0
+
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                Text(item.kindPart.isEmpty ? "問題" : item.kindPart)
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(badgeColor, in: Capsule())
+
+                Spacer(minLength: 4)
+
+                Button {
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        store.toggleAssignmentDone(item.id, for: note.id)
+                    }
+                } label: {
+                    Image(systemName: "circle")
+                        .font(.body.weight(.semibold))
+                        .foregroundColor(.secondary)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(SVPTapButtonStyle())
+                .accessibilityLabel("\(item.label) を完了にする")
+            }
+
+            Button {
+                onOpenAssignment(note.id, item)
+            } label: {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(item.label)
+                        .font(.subheadline.weight(.bold))
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+
+                    if let topic = item.topic, !topic.isEmpty {
+                        Text(topic)
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .lineLimit(2)
+                            .frame(maxWidth: .infinity, minHeight: 28, alignment: .topLeading)
+                    } else {
+                        Text("P\(item.pdfPageIndex + 1) · タップで解く")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity, minHeight: 28, alignment: .topLeading)
+                    }
+
+                    HStack(spacing: 5) {
+                        Text(note.title)
+                            .font(.caption2.weight(.medium))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        if leaf != nil {
+                            HStack(spacing: 2) {
+                                Image(systemName: hasWork ? "pencil.line" : "note.text")
+                                    .font(.system(size: 8.5, weight: .bold))
+                                Text(hasWork ? "途中" : "リーフ")
+                                    .font(.system(size: 8.5, weight: .bold))
+                            }
+                            .foregroundColor(.teal)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(Color.teal.opacity(0.15), in: Capsule())
+                        }
+                    }
+
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule()
+                                .fill(effectiveIsDark ? Color.white.opacity(0.10) : Color.black.opacity(0.08))
+                            Capsule()
+                                .fill(goodNotesBlue)
+                                .frame(width: max(geo.size.width * progress, entry.doneCount > 0 ? 4 : 0))
+                        }
+                    }
+                    .frame(height: 3)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(SVPTapButtonStyle())
+        }
+        .padding(11)
+        .frame(width: cardWidth, alignment: .leading)
+        .frame(maxWidth: cardWidth == nil ? .infinity : nil, alignment: .leading)
+        .background(
+            effectiveIsDark ? Color.white.opacity(0.065) : Color.white,
+            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(effectiveIsDark ? Color.white.opacity(0.09) : Color.black.opacity(0.07), lineWidth: 0.75)
+        )
+    }
+
+    // MARK: グリッド表示（GoodNotes 6 本棚）
+
+    private var documentsGridView: some View {
+        LazyVGrid(columns: gridColumns, spacing: 28) {
+            ForEach(visibleFolders) { folder in
+                folderGridItem(folder)
+            }
+
+            ForEach(visibleNotes) { note in
+                documentGridItem(note)
+            }
+        }
+    }
+
+    private func folderGridItem(_ folder: NoteFolder) -> some View {
+        let color = Color(hex: folder.colorHex)
+        let count = store.noteCount(in: folder.id)
+        return VStack(spacing: 10) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    currentFolderID = folder.id
+                }
+            } label: {
+                GoodNotesFolderTile(color: color, count: count, isDark: effectiveIsDark)
+                    .padding(.top, 18)
+                    .padding(.horizontal, 4)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(SVPTapButtonStyle())
+
+            VStack(spacing: 2) {
+                Menu {
+                    folderMenuContent(folder)
+                } label: {
+                    HStack(spacing: 3) {
+                        Text(folder.name)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundColor(.primary)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(.secondary)
+                    }
+                }
+                Text("\(count) 件")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+        }
         .contextMenu {
+            folderMenuContent(folder)
+        }
+    }
+
+    private func documentGridItem(_ note: NoteItem) -> some View {
+        let _ = store.thumbnailVersion
+        let thumb = store.thumbnail(for: note, isDark: effectiveIsDark)
+        let looseLeafCount = note.isScratchpad ? 0 : store.scratchpads(for: note.id).count
+        let assignmentSummary: (done: Int, total: Int)? = {
+            guard note.hasPDF, let items = note.pdfAssignmentItems, !items.isEmpty else { return nil }
+            return (items.filter(\.isDone).count, items.count)
+        }()
+
+        return VStack(spacing: 10) {
             Button {
                 onOpenNote(note.id)
             } label: {
-                Label("開く", systemImage: "arrow.up.forward.square")
+                NotebookCoverView(
+                    note: note,
+                    thumbnail: thumb,
+                    isDark: effectiveIsDark,
+                    hasStrokes: store.hasStrokes(for: note.id),
+                    assignmentSummary: assignmentSummary,
+                    looseLeafCount: looseLeafCount
+                )
+                .contentShape(Rectangle())
             }
-            if !note.isScratchpad {
-                Button {
-                    let leafID = store.openOrCreateScratchpad(for: note.id, paperStyle: .grid)
-                    onOpenNote(leafID)
-                } label: {
-                    Label(linkedLooseLeaf != nil ? "ルーズリーフを開く" : "ルーズリーフを作成", systemImage: "note.text")
-                }
-            } else if let rid = note.returnNoteID, store.notes.contains(where: { $0.id == rid }) {
-                Button {
-                    onOpenNote(rid)
-                } label: {
-                    Label("元のノートを開く", systemImage: "doc.richtext")
-                }
-            }
-            Button {
-                store.togglePin(note.id)
-            } label: {
-                Label(note.isPinned ? "ピン留めを外す" : "ピン留め", systemImage: note.isPinned ? "star.slash" : "star")
-            }
-            if !store.folders.isEmpty && !note.isScratchpad {
+            .buttonStyle(SVPTapButtonStyle())
+
+            VStack(spacing: 2) {
                 Menu {
+                    noteMenuContent(note)
+                } label: {
+                    HStack(spacing: 3) {
+                        Text(note.title)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundColor(.primary)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(.secondary)
+                    }
+                }
+
+                Text(relativeDateString(note.updatedAt))
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .contextMenu {
+            noteMenuContent(note)
+        }
+    }
+
+    // MARK: リスト表示
+
+    private var documentsListView: some View {
+        VStack(spacing: 0) {
+            ForEach(visibleFolders) { folder in
+                HStack(spacing: 14) {
                     Button {
-                        store.moveNote(note.id, to: nil)
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            currentFolderID = folder.id
+                        }
                     } label: {
-                        HStack {
-                            Text("ルート（なし）")
-                            if note.folderID == nil { Image(systemName: "checkmark") }
+                        HStack(spacing: 14) {
+                            Image(systemName: "folder.fill")
+                                .font(.title2)
+                                .foregroundColor(Color(hex: folder.colorHex))
+                                .frame(width: 40)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(folder.name)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundColor(.primary)
+                                Text("\(store.noteCount(in: folder.id)) 件")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                            Spacer()
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    Menu {
+                        folderMenuContent(folder)
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .foregroundColor(.secondary)
+                            .frame(width: 32, height: 32)
+                    }
+                }
+                .padding(.vertical, 10)
+                Divider()
+            }
+
+            ForEach(visibleNotes) { note in
+                let _ = store.thumbnailVersion
+                let thumb = store.thumbnail(for: note, isDark: effectiveIsDark)
+                let looseLeafCount = note.isScratchpad ? 0 : store.scratchpads(for: note.id).count
+                HStack(spacing: 14) {
+                    Button {
+                        onOpenNote(note.id)
+                    } label: {
+                        HStack(spacing: 14) {
+                            NotebookCoverView(
+                                note: note,
+                                thumbnail: thumb,
+                                isDark: effectiveIsDark,
+                                hasStrokes: store.hasStrokes(for: note.id),
+                                assignmentSummary: nil,
+                                looseLeafCount: 0
+                            )
+                            .frame(width: 36, height: 47)
+
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text(note.title)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundColor(.primary)
+                                        .lineLimit(1)
+                                    if note.isPinned {
+                                        Image(systemName: "star.fill")
+                                            .font(.caption2)
+                                            .foregroundColor(.yellow)
+                                    }
+                                }
+                                HStack(spacing: 6) {
+                                    Text(note.hasPDF ? "PDF · \(note.pdfPageCount)p" : (note.isScratchpad ? "ルーズリーフ" : note.paperStyle.title))
+                                        .font(.caption)
+                                        .foregroundColor(.secondary)
+                                    if looseLeafCount > 0 {
+                                        Text("· リーフ \(looseLeafCount)")
+                                            .font(.caption)
+                                            .foregroundColor(.teal)
+                                    }
+                                    Text("· \(relativeDateString(note.updatedAt))")
+                                        .font(.caption)
+                                        .foregroundColor(.secondary)
+                                }
+                            }
+                            Spacer()
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    Menu {
+                        noteMenuContent(note)
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .foregroundColor(.secondary)
+                            .frame(width: 32, height: 32)
+                    }
+                }
+                .padding(.vertical, 10)
+                Divider()
+            }
+        }
+    }
+
+    // MARK: 共通コンテキスト／▾メニュー
+
+    @ViewBuilder
+    private func folderMenuContent(_ folder: NoteFolder) -> some View {
+        Button {
+            currentFolderID = folder.id
+        } label: {
+            Label("開く", systemImage: "folder")
+        }
+        Button {
+            renameFolderText = folder.name
+            renameFolderTarget = folder
+        } label: {
+            Label("名前を変更", systemImage: "pencil")
+        }
+        Menu {
+            ForEach(NoteFolder.palette, id: \.hex) { entry in
+                Button {
+                    store.setFolderColor(entry.hex, for: folder.id)
+                } label: {
+                    HStack {
+                        Text(entry.name)
+                        if folder.colorHex.caseInsensitiveCompare(entry.hex) == .orderedSame {
+                            Image(systemName: "checkmark")
                         }
                     }
-                    Divider()
-                    ForEach(store.folders) { folder in
-                        Button {
-                            store.moveNote(note.id, to: folder.id)
-                        } label: {
-                            HStack {
-                                Text(folder.name)
-                                if note.folderID == folder.id { Image(systemName: "checkmark") }
+                }
+            }
+        } label: {
+            Label("色を変更", systemImage: "paintpalette")
+        }
+        Divider()
+        Button(role: .destructive) {
+            deleteFolderTarget = folder
+        } label: {
+            Label("削除", systemImage: "trash")
+        }
+    }
+
+    @ViewBuilder
+    private func noteMenuContent(_ note: NoteItem) -> some View {
+        Button {
+            onOpenNote(note.id)
+        } label: {
+            Label("開く", systemImage: "arrow.up.forward.square")
+        }
+        if !note.isScratchpad {
+            Button {
+                let leafID = store.openOrCreateScratchpad(for: note.id, paperStyle: .grid)
+                onOpenNote(leafID)
+            } label: {
+                Label("ルーズリーフを開く", systemImage: "note.text")
+            }
+        } else if let rid = note.returnNoteID, store.notes.contains(where: { $0.id == rid }) {
+            Button {
+                onOpenNote(rid)
+            } label: {
+                Label("元のノートを開く", systemImage: "doc.richtext")
+            }
+        }
+        Button {
+            store.togglePin(note.id)
+        } label: {
+            Label(note.isPinned ? "よく使う項目から外す" : "よく使う項目に追加", systemImage: note.isPinned ? "star.slash" : "star")
+        }
+        if !note.hasPDF && !note.isScratchpad {
+            Menu {
+                ForEach(svpCoverPalette, id: \.hex) { entry in
+                    Button {
+                        store.setCoverColor(entry.hex, for: note.id)
+                    } label: {
+                        HStack {
+                            Text(entry.name)
+                            if (note.coverColorHex ?? "").caseInsensitiveCompare(entry.hex) == .orderedSame {
+                                Image(systemName: "checkmark")
                             }
                         }
                     }
-                } label: {
-                    Label("フォルダへ移動", systemImage: "folder")
                 }
-            }
-            Button {
-                renameNoteText = note.title
-                renameNoteTarget = note
             } label: {
-                Label("名前を変更", systemImage: "pencil")
+                Label("表紙の色を変更", systemImage: "paintpalette")
             }
-            Divider()
-            Button(role: .destructive) {
-                deleteNoteTarget = note
+        }
+        if !store.folders.isEmpty && !note.isScratchpad {
+            Menu {
+                Button {
+                    store.moveNote(note.id, to: nil)
+                } label: {
+                    HStack {
+                        Text("書類（ルート）")
+                        if note.folderID == nil { Image(systemName: "checkmark") }
+                    }
+                }
+                Divider()
+                ForEach(store.folders) { folder in
+                    Button {
+                        store.moveNote(note.id, to: folder.id)
+                    } label: {
+                        HStack {
+                            Text(folder.name)
+                            if note.folderID == folder.id { Image(systemName: "checkmark") }
+                        }
+                    }
+                }
             } label: {
-                Label("削除", systemImage: "trash")
+                Label("フォルダへ移動", systemImage: "folder")
             }
+        }
+        Button {
+            renameNoteText = note.title
+            renameNoteTarget = note
+        } label: {
+            Label("名前を変更", systemImage: "pencil")
+        }
+        Divider()
+        Button(role: .destructive) {
+            deleteNoteTarget = note
+        } label: {
+            Label("削除", systemImage: "trash")
         }
     }
 
-    private var emptySearchState: some View {
-        VStack(spacing: 12) {
-            Image(systemName: filter == .pinned ? "star" : "magnifyingglass")
-                .font(.system(size: 38, weight: .light))
+    // MARK: 空状態
+
+    private var emptyDocumentsState: some View {
+        VStack(spacing: 14) {
+            Image(systemName: activeTab == .favorites ? "star" : (activeTab == .looseLeaf ? "note.text" : "book.closed"))
+                .font(.system(size: 46, weight: .light))
+                .foregroundColor(.secondary.opacity(0.7))
+            Text(emptyTitleText)
+                .font(.headline)
+                .foregroundColor(.primary)
+            Text(emptySubtitleText)
+                .font(.subheadline)
                 .foregroundColor(.secondary)
-            Text(searchText.isEmpty ? "該当する項目がありません" : "「\(searchText)」に一致するノートがありません")
-                .font(.subheadline.weight(.medium))
-                .foregroundColor(.secondary)
-            if !searchText.isEmpty || filter != .all {
-                Button("条件をクリア") {
+                .multilineTextAlignment(.center)
+            if activeTab == .documents && searchText.isEmpty {
+                newActionMenu
+                    .padding(.top, 4)
+            } else if !searchText.isEmpty {
+                Button("検索をクリア") {
                     searchText = ""
-                    filter = .all
                 }
                 .font(.subheadline.weight(.semibold))
-                .buttonStyle(SVPTapButtonStyle())
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 64)
+        .padding(.vertical, 76)
     }
 
-    private var emptyHintBanner: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "sparkles")
-                .foregroundColor(.accentColor)
-            Text("左上の「新規」からノート作成や PDF 読み込みができます。PDF の中から「ルーズリーフ」もそのまま開けます。")
-                .font(.footnote)
-                .foregroundColor(.secondary)
+    private var emptyTitleText: String {
+        if !searchText.isEmpty {
+            return "「\(searchText)」が見つかりません"
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            effectiveIsDark ? Color.white.opacity(0.05) : Color(uiColor: .secondarySystemGroupedBackground),
-            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-        )
+        switch activeTab {
+        case .favorites: return "よく使う項目がありません"
+        case .pdfs: return "PDF がありません"
+        case .looseLeaf: return "ルーズリーフがありません"
+        case .assignments: return "未完了の課題はありません"
+        case .documents: return currentFolder != nil ? "このフォルダは空です" : "ノートがまだありません"
+        }
+    }
+
+    private var emptySubtitleText: String {
+        if !searchText.isEmpty {
+            return "別のキーワードで試してみてください。"
+        }
+        switch activeTab {
+        case .favorites: return "ノートの「▾」や長押しから星を付けられます。"
+        case .pdfs: return "右上の「+ 新規 → PDF を読み込む…」から追加できます。"
+        case .looseLeaf: return "ノートや課題の各問題からルーズリーフを作るとここにまとまります。"
+        case .assignments: return ""
+        case .documents: return "右上の青い「+ 新規」からノート作成や PDF 読み込みができます。"
+        }
     }
 
     private func relativeDateString(_ date: Date) -> String {
         let cal = Calendar.current
         if cal.isDateInToday(date) {
             let fmt = DateFormatter()
-            fmt.dateFormat = "今日 HH:mm"
+            fmt.dateFormat = "今日 H:mm"
             return fmt.string(from: date)
         } else if cal.isDateInYesterday(date) {
             let fmt = DateFormatter()
-            fmt.dateFormat = "昨日 HH:mm"
+            fmt.dateFormat = "昨日 H:mm"
             return fmt.string(from: date)
         } else {
             let fmt = DateFormatter()
-            fmt.dateFormat = cal.isDate(date, equalTo: Date(), toGranularity: .year) ? "M/d HH:mm" : "yyyy/M/d"
+            fmt.dateFormat = cal.isDate(date, equalTo: Date(), toGranularity: .year) ? "M/d H:mm" : "yyyy/M/d"
             return fmt.string(from: date)
         }
     }

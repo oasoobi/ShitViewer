@@ -365,6 +365,7 @@ struct ContentView: View {
                     effectiveIsDark: effectiveIsDark,
                     onOpenNote: { id in
                         store.select(id)
+                        activeAssignmentID = store.notes.first(where: { $0.id == id })?.assignmentItemID
                         if mode != .split {
                             modeRaw = WorkspaceMode.split.rawValue
                         }
@@ -372,6 +373,18 @@ struct ContentView: View {
                             showLibrary = false
                         }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                            toolPicker.refresh()
+                        }
+                    },
+                    onOpenAssignment: { noteID, item in
+                        if mode != .split {
+                            modeRaw = WorkspaceMode.split.rawValue
+                        }
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            showLibrary = false
+                        }
+                        jumpToAssignmentItem(item, parentNoteID: noteID, openInScratchpad: true)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
                             toolPicker.refresh()
                         }
                     },
@@ -465,11 +478,20 @@ struct ContentView: View {
                         onActivateItem: { itemID in
                             activeAssignmentID = itemID
                         },
-                        onSwitchToScratchpad: {
+                        onSwitchToScratchpad: { item in
                             if mode != .split {
                                 modeRaw = WorkspaceMode.split.rawValue
                             }
-                            store.openOrCreateScratchpad(for: target.id, paperStyle: .grid)
+                            let label = item?.label
+                            let itemID = item?.id
+                            let leafID = store.openOrCreateScratchpad(
+                                for: target.id,
+                                assignmentItemID: itemID,
+                                label: label,
+                                paperStyle: .grid
+                            )
+                            activeAssignmentID = itemID
+                            store.invalidateThumbnail(for: leafID)
                         },
                         onOpenedProblem: { label in
                             showToast(label)
@@ -1899,31 +1921,66 @@ struct ContentView: View {
                     Spacer(minLength: 4)
                 }
 
-                // ③ 課題リスト（PDF から問題番号抽出 → 1タップで解く）
-                let assignItems = note.pdfAssignmentItems
+                // ③ 課題リスト（PDF から問題番号抽出 → 1タップで解く）＆ 次の問題ボタン
+                let assignItems = note.pdfAssignmentItems ?? []
                 let assignTitle: String = {
-                    guard let items = assignItems, !items.isEmpty else { return "課題" }
-                    let done = items.filter(\.isDone).count
-                    return "\(done)/\(items.count)"
+                    guard !assignItems.isEmpty else { return "課題" }
+                    let done = assignItems.filter(\.isDone).count
+                    return "\(done)/\(assignItems.count)"
                 }()
-                Button {
-                    showAssignmentSheet = true
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "checklist")
-                            .font(.subheadline.weight(.semibold))
-                        Text(assignTitle)
-                            .font(.subheadline.weight(.bold))
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
+                let nextPDFTarget: AssignmentItem? = {
+                    guard !assignItems.isEmpty else { return nil }
+                    if let aid = activeAssignmentID,
+                       let idx = assignItems.firstIndex(where: { $0.id == aid }),
+                       idx + 1 < assignItems.count {
+                        return assignItems[idx + 1]
                     }
-                    .foregroundColor((assignItems?.isEmpty == false) ? .accentColor : .primary)
-                    .padding(.horizontal, 12)
-                    .frame(height: 46)
-                    .svpGlassCapsule()
-                    .contentShape(Capsule())
+                    return assignItems.first(where: { !$0.isDone })
+                }()
+                HStack(spacing: 2) {
+                    Button {
+                        showAssignmentSheet = true
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "checklist")
+                                .font(.subheadline.weight(.semibold))
+                            Text(assignTitle)
+                                .font(.subheadline.weight(.bold))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .foregroundColor(!assignItems.isEmpty ? .accentColor : .primary)
+                        .padding(.horizontal, 12)
+                        .frame(height: 38)
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(SVPTapButtonStyle())
+
+                    if let nextItem = nextPDFTarget {
+                        Button {
+                            jumpToAssignmentItem(nextItem, parentNoteID: note.id, openInScratchpad: false)
+                        } label: {
+                            HStack(spacing: 3) {
+                                Text("次")
+                                    .font(.caption.weight(.bold))
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.bold))
+                            }
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 9)
+                            .frame(height: 32)
+                            .background(Color.accentColor, in: Capsule())
+                            .contentShape(Capsule())
+                        }
+                        .buttonStyle(SVPTapButtonStyle())
+                        .padding(.trailing, 4)
+                        .accessibilityLabel("次の問題 \(nextItem.label) へ移動")
+                    }
                 }
-                .buttonStyle(SVPTapButtonStyle())
+                .padding(.horizontal, nextPDFTarget == nil ? 0 : 4)
+                .frame(height: 46)
+                .svpGlassCapsule()
 
                 // ④ メニュー丸ガラス
                 Menu {
@@ -1991,6 +2048,50 @@ struct ContentView: View {
         }
     }
 
+    private func jumpToAssignmentItem(_ item: AssignmentItem, parentNoteID: UUID, openInScratchpad: Bool) {
+        guard let parentNote = store.notes.first(where: { $0.id == parentNoteID }) else { return }
+        let allItems = parentNote.pdfAssignmentItems ?? []
+        store.flush()
+        activeAssignmentID = item.id
+        store.setPDFPage(item.pdfPageIndex, for: parentNoteID)
+
+        if openInScratchpad {
+            if mode != .split {
+                modeRaw = WorkspaceMode.split.rawValue
+            }
+            store.openOrCreateScratchpad(
+                for: parentNoteID,
+                assignmentItemID: item.id,
+                label: item.label,
+                paperStyle: .grid
+            )
+        } else {
+            store.select(parentNoteID)
+        }
+
+        webModel.searchProblemNumber(item.searchQuery) { hits, errMsg in
+            if hits.isEmpty {
+                let fallback = errMsg ?? "「\(item.label)」が見つかりませんでした（右画面の教材をご確認ください）"
+                self.showToast(fallback)
+                return
+            }
+            let result = AssignmentMatcher.rankCandidates(item: item, allItems: allItems, hits: hits)
+            if let best = result.best {
+                self.webModel.selectSearchHit(best, preferPaper: false)
+                let chapSuffix = best.snippet.isEmpty ? "" : "（\(best.snippet)）"
+                if openInScratchpad {
+                    self.showToast("\(best.title)\(chapSuffix) のルーズリーフ")
+                } else {
+                    self.showToast("\(best.title)\(chapSuffix) を開きました")
+                }
+            } else {
+                // 同点候補が複数あるときは課題リストを開いて選択できるようにする
+                self.showToast("「\(item.label)」に複数候補があります。一覧から選んでください")
+                self.showAssignmentSheet = true
+            }
+        }
+    }
+
     private func openScratchpadFromCurrentNote() {
         guard let current = store.selectedNote else { return }
         if let returnID = current.returnNoteID,
@@ -2005,8 +2106,20 @@ struct ContentView: View {
             modeRaw = WorkspaceMode.split.rawValue
         }
         let targetStyle: PaperStyle = current.hasPDF ? .grid : current.paperStyle
-        store.openOrCreateScratchpad(for: current.id, paperStyle: targetStyle)
-        showToast("ルーズリーフを開きました（書き終わったら「元へ貼付」）")
+        if current.hasPDF,
+           let aid = activeAssignmentID,
+           let item = current.pdfAssignmentItems?.first(where: { $0.id == aid }) {
+            store.openOrCreateScratchpad(
+                for: current.id,
+                assignmentItemID: item.id,
+                label: item.label,
+                paperStyle: targetStyle
+            )
+            showToast("\(item.label) のルーズリーフを開きました")
+        } else {
+            store.openOrCreateScratchpad(for: current.id, paperStyle: targetStyle)
+            showToast("ルーズリーフを開きました（書き終わったら「元へ貼付」）")
+        }
     }
 
     private func pasteScratchpadIntoReturnNote(note: NoteItem, returnID: UUID) {
@@ -2028,16 +2141,32 @@ struct ContentView: View {
         let returnTitle = returnNote?.title ?? "元のノート"
         let hasParentPDF = returnNote?.hasPDF == true
         let assignItems = returnNote?.pdfAssignmentItems ?? []
-        let activeItem: AssignmentItem? = {
-            guard hasParentPDF, let aid = activeAssignmentID else { return nil }
-            return assignItems.first(where: { $0.id == aid })
+        let activeID = note.assignmentItemID ?? activeAssignmentID
+        let activeIndex: Int? = {
+            guard hasParentPDF, let aid = activeID else { return nil }
+            return assignItems.firstIndex(where: { $0.id == aid })
+        }()
+        let activeItem: AssignmentItem? = activeIndex.map { assignItems[$0] }
+        let prevItem: AssignmentItem? = {
+            guard let idx = activeIndex, idx > 0 else { return nil }
+            return assignItems[idx - 1]
+        }()
+        let nextItem: AssignmentItem? = {
+            guard hasParentPDF, !assignItems.isEmpty else { return nil }
+            if let idx = activeIndex, idx + 1 < assignItems.count {
+                return assignItems[idx + 1]
+            }
+            if activeIndex == nil {
+                return assignItems.first(where: { !$0.isDone })
+            }
+            return nil
         }()
         let assignLabel: String = {
             if assignItems.isEmpty { return "課題" }
             return "\(assignItems.filter(\.isDone).count)/\(assignItems.count)"
         }()
         return SVPGlassContainer(spacing: 8) {
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 Button {
                     store.flush()
                     pendingPasteAfterSwitch = false
@@ -2060,9 +2189,23 @@ struct ContentView: View {
 
                 Spacer(minLength: 2)
 
-                // 元の PDF が課題付きなら、メモ用紙からも 1タップで「完了✓」＆「課題リスト」
+                // 元の PDF が課題付きなら、ルーズリーフから 1タップで「完了✓」「◀ 前」「次 ▶」「課題リスト」
                 if hasParentPDF {
                     HStack(spacing: 2) {
+                        if let prev = prevItem {
+                            Button {
+                                jumpToAssignmentItem(prev, parentNoteID: returnID, openInScratchpad: true)
+                            } label: {
+                                Image(systemName: "chevron.left")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundColor(.primary)
+                                    .frame(width: 30, height: 38)
+                                    .contentShape(Capsule())
+                            }
+                            .buttonStyle(SVPTapButtonStyle())
+                            .accessibilityLabel("前の問題 \(prev.label) へ移動")
+                        }
+
                         if let active = activeItem {
                             Button {
                                 store.toggleAssignmentDone(active.id, for: returnID)
@@ -2078,7 +2221,7 @@ struct ContentView: View {
                                         .lineLimit(1)
                                         .fixedSize(horizontal: true, vertical: false)
                                 }
-                                .padding(.horizontal, 10)
+                                .padding(.horizontal, 8)
                                 .frame(height: 38)
                                 .contentShape(Capsule())
                             }
@@ -2093,17 +2236,40 @@ struct ContentView: View {
                                 Image(systemName: "checklist")
                                     .font(.subheadline.weight(.semibold))
                                 Text(assignLabel)
-                                    .font(.subheadline.weight(.bold))
+                                    .font(.caption.weight(.bold))
                                     .lineLimit(1)
                                     .fixedSize(horizontal: true, vertical: false)
                             }
                             .foregroundColor(assignItems.isEmpty ? .primary : .accentColor)
-                            .padding(.horizontal, 10)
+                            .padding(.horizontal, 8)
                             .frame(height: 38)
                             .contentShape(Capsule())
                         }
                         .buttonStyle(SVPTapButtonStyle())
                         .accessibilityLabel("課題リストを開く")
+
+                        if let next = nextItem {
+                            Button {
+                                jumpToAssignmentItem(next, parentNoteID: returnID, openInScratchpad: true)
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Text("次へ")
+                                        .font(.caption.weight(.bold))
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption.weight(.bold))
+                                }
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 10)
+                                .frame(height: 34)
+                                .background(Color.accentColor, in: Capsule())
+                                .contentShape(Capsule())
+                            }
+                            .buttonStyle(SVPTapButtonStyle())
+                            .padding(.trailing, 2)
+                            .accessibilityLabel("次の問題 \(next.label) へ移動")
+                        }
                     }
                     .padding(4)
                     .frame(height: 46)
@@ -3359,7 +3525,7 @@ private struct AssignmentListSheet: View {
     let isFromScratchpad: Bool
     let activeItemID: UUID?
     let onActivateItem: (UUID) -> Void
-    let onSwitchToScratchpad: () -> Void
+    let onSwitchToScratchpad: (AssignmentItem?) -> Void
     let onOpenedProblem: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -3656,11 +3822,12 @@ private struct AssignmentListSheet: View {
                     Button {
                         webModel.selectSearchHit(hit, preferPaper: false)
                         onActivateItem(item.id)
-                        if pendingOpenInScratchpad && !isFromScratchpad {
-                            onSwitchToScratchpad()
-                            onOpenedProblem("\(hit.title) をルーズリーフで開きました")
+                        if pendingOpenInScratchpad {
+                            onSwitchToScratchpad(item)
+                            onOpenedProblem("\(hit.title) のルーズリーフを開きました")
                         } else if isFromScratchpad {
-                            onOpenedProblem("\(hit.title) に切替（PDF は P\(item.pdfPageIndex + 1) に同期）")
+                            onSwitchToScratchpad(item)
+                            onOpenedProblem("\(hit.title) のルーズリーフに切替（PDF P\(item.pdfPageIndex + 1)）")
                         } else {
                             onOpenedProblem("\(hit.title) を開きました")
                         }
@@ -3696,8 +3863,8 @@ private struct AssignmentListSheet: View {
                         Button("紙面") {
                             webModel.selectSearchHit(hit, preferPaper: true)
                             onActivateItem(item.id)
-                            if pendingOpenInScratchpad && !isFromScratchpad {
-                                onSwitchToScratchpad()
+                            if pendingOpenInScratchpad || isFromScratchpad {
+                                onSwitchToScratchpad(item)
                             }
                             onOpenedProblem("\(hit.title)（紙面）を開きました")
                             dismiss()
@@ -3797,26 +3964,29 @@ private struct AssignmentListSheet: View {
             .buttonStyle(.plain)
             .disabled(isOpeningItemID != nil)
 
-            // PDF 側から開いているときは 1タップで「ルーズリーフで解く」ボタン
-            if !isFromScratchpad {
-                Button {
-                    openAssignmentItem(item, openScratchpad: true)
-                } label: {
-                    VStack(spacing: 1) {
-                        Image(systemName: "note.text")
-                            .font(.caption.weight(.bold))
-                        Text("リーフ")
-                            .font(.system(size: 9, weight: .bold))
-                    }
-                    .foregroundColor(.accentColor)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(Color.accentColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            // 各問題専用のルーズリーフを開くボタン（作成済／途中バッジ付き）
+            let existingLeaf = store.scratchpad(for: noteID, assignmentItemID: item.id)
+            let leafHasWork = existingLeaf.map { store.hasStrokes(for: $0.id) } ?? false
+            Button {
+                openAssignmentItem(item, openScratchpad: true)
+            } label: {
+                VStack(spacing: 1) {
+                    Image(systemName: leafHasWork ? "pencil.line" : (existingLeaf != nil ? "note.text" : "doc.badge.plus"))
+                        .font(.caption.weight(.bold))
+                    Text(leafHasWork ? "途中" : (existingLeaf != nil ? "リーフ" : "作成"))
+                        .font(.system(size: 9, weight: .bold))
                 }
-                .buttonStyle(.plain)
-                .disabled(isOpeningItemID != nil)
-                .accessibilityLabel("\(item.label) をルーズリーフで解く")
+                .foregroundColor(existingLeaf != nil ? .teal : .accentColor)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(
+                    (existingLeaf != nil ? Color.teal : Color.accentColor).opacity(0.14),
+                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                )
             }
+            .buttonStyle(.plain)
+            .disabled(isOpeningItemID != nil)
+            .accessibilityLabel("\(item.label) のルーズリーフを開く")
         }
         .padding(.vertical, 2)
     }
@@ -3832,17 +4002,14 @@ private struct AssignmentListSheet: View {
     }
 
     private func kindBadgeStyle(forKind kind: String) -> (label: String, color: Color) {
+        let color = AssignmentMatcher.kindBadgeColor(forKind: kind)
         switch kind {
-        case "基本例題": return ("基本例題", .blue)
-        case "重要例題": return ("重要例題", .orange)
-        case "応用例題": return ("応用例題", .purple)
-        case "発展例題": return ("発展例題", .pink)
-        case "例題": return ("例題", .indigo)
-        case "練習": return ("練習", .teal)
-        case "演習問題", "演習": return (kind, .green)
-        case "EX": return ("EX", .cyan)
-        case "問題": return ("問題", .gray)
-        default: return ("", .accentColor)
+        case "基本例題", "重要例題", "応用例題", "発展例題", "例題", "練習", "演習問題", "演習", "問題":
+            return (kind, color)
+        case "EX":
+            return ("EX", color)
+        default:
+            return ("", color)
         }
     }
 
@@ -3925,11 +4092,7 @@ private struct AssignmentListSheet: View {
         // 1) 元の PDF ノートをその問題のページへ即移動（メモ用紙中も裏で揃えるので「元へ貼付」がドンピシャ）
         store.setPDFPage(item.pdfPageIndex, for: noteID)
 
-        // 2) 右のWeb 教材で問題番号を検索して、「基本例題 / 重要例題 / 応用例題 / 発展例題」と裸の「例題」を厳密に区別
-        let normQ = PDFAssignmentExtractor.normalizeCompact(item.searchQuery)
-        let qKind = item.kindPart
-        let qNum = item.numberPart
-
+        // 2) 右の Web 教材で問題番号を検索して、共通マッチャーで種別・単元スコア判定
         webModel.searchProblemNumber(item.searchQuery) { hits, errMsg in
             self.isOpeningItemID = nil
             if hits.isEmpty {
@@ -3937,166 +4100,21 @@ private struct AssignmentListSheet: View {
                 return
             }
 
-            func finishOpen(_ hit: ProblemSearchHit) {
-                self.webModel.selectSearchHit(hit, preferPaper: false)
-                let chapSuffix = hit.snippet.isEmpty ? "" : "（\(hit.snippet)）"
-                if openScratchpad && !self.isFromScratchpad {
-                    self.onSwitchToScratchpad()
-                    self.onOpenedProblem("\(hit.title)\(chapSuffix) をルーズリーフで開きました")
-                } else if self.isFromScratchpad {
-                    self.onOpenedProblem("\(hit.title)\(chapSuffix) に切替（元 PDF も P\(item.pdfPageIndex + 1)）")
+            let result = AssignmentMatcher.rankCandidates(item: item, allItems: self.allItems, hits: hits)
+            if let best = result.best {
+                self.webModel.selectSearchHit(best, preferPaper: false)
+                let chapSuffix = best.snippet.isEmpty ? "" : "（\(best.snippet)）"
+                if openScratchpad || self.isFromScratchpad {
+                    self.onSwitchToScratchpad(item)
+                    self.onOpenedProblem("\(best.title)\(chapSuffix) のルーズリーフ")
                 } else {
-                    self.onOpenedProblem("\(hit.title)\(chapSuffix) を開きました")
+                    self.onOpenedProblem("\(best.title)\(chapSuffix) を開きました")
                 }
                 self.dismiss()
-            }
-
-            func matchesWithBoundary(_ title: String, exactQuery: String) -> Bool {
-                let nt = PDFAssignmentExtractor.normalizeCompact(title)
-                if nt == exactQuery { return true }
-                guard let range = nt.range(of: exactQuery) else { return false }
-                // 後ろに数字が続いていないこと（14 と 141 の混同防止）
-                if range.upperBound < nt.endIndex && nt[range.upperBound].isNumber {
-                    return false
-                }
-                return true
-            }
-
-            func mathUnitScore(text: String, snippet: String) -> Int {
-                let lowT = text.lowercased()
-                let lowS = snippet.lowercased()
-                if lowT.isEmpty || lowS.isEmpty { return 0 }
-                var score = 0
-
-                // 1) 直接の文字一致（2文字以上の漢字熟語・英数キーワード）
-                let pattern = "[\\p{Han}]{2,}|[a-z]{2,}"
-                if let regex = try? NSRegularExpression(pattern: pattern, options: []) {
-                    let ns = lowT as NSString
-                    let matches = regex.matches(in: lowT, range: NSRange(location: 0, length: ns.length))
-                    var seen = Set<String>()
-                    for m in matches {
-                        let tok = ns.substring(with: m.range)
-                        guard seen.insert(tok).inserted else { continue }
-                        if lowS.contains(tok) {
-                            score += (tok.count >= 3 ? 10 : 6)
-                        }
-                    }
-                }
-
-                // 2) 数学単元シノニム判定（問題文・記号 ↔ 章見出し）
-                let unitGroups: [(triggers: [String], chapterWords: [String])] = [
-                    (["三角比", "三角関数", "正弦", "余弦", "正接", "sin", "cos", "tan", "θ", "°", "三角形", "鋭角", "鈍角", "弧度", "ラジアン", "単位円"],
-                     ["三角比", "三角関数", "正弦", "余弦", "正接", "三角形"]),
-                    (["互除法", "不定方程式", "ユークリッド", "整数", "約数", "倍数", "素数", "最大公約", "最小公倍", "剰余", "余り", "n進", "mod", "gcd", "lcm"],
-                     ["ユークリッド", "互除法", "不定方程式", "整数", "約数", "倍数", "剰余", "n進"]),
-                    (["2次関数", "二次関数", "放物線", "頂点", "平方完成", "判別式", "平行移動", "最大値", "最小値", "定義域", "値域", "軸"],
-                     ["2次関数", "二次関数", "放物線", "2次方程式", "2次不等式", "最大", "最小"]),
-                    (["集合", "命題", "必要条件", "十分条件", "対偶", "背理法", "否定", "ベン図", "∈", "⊂", "∪", "∩", "ド・モルガン"],
-                     ["集合", "命題", "条件", "対偶", "背理法"]),
-                    (["データ", "平均値", "中央値", "最頻値", "分散", "標準偏差", "四分位", "箱ひげ", "相関", "散布図", "ヒストグラム", "外れ値", "共分散"],
-                     ["データ", "分散", "標準偏差", "四分位", "相関", "散布図", "箱ひげ"]),
-                    (["場合の数", "順列", "組合せ", "組み合わせ", "確率", "期待値", "反復試行", "余事象", "円順列", "重複", "事象"],
-                     ["場合の数", "順列", "組合せ", "確率", "期待値", "試行"]),
-                    (["図形の性質", "接線", "方べき", "チェバ", "メネラウス", "内接", "外接", "二等分線", "円周角", "重心", "内心", "外心", "多面体", "オイラー"],
-                     ["図形の性質", "三角形の性質", "円の性質", "作図", "空間図形", "多面体", "方べき", "チェバ", "メネラウス"]),
-                    (["数と式", "因数分解", "展開", "対称式", "有理化", "絶対値", "2重根号", "不等式", "恒等式", "複素数", "高次方程式"],
-                     ["数と式", "因数分解", "実数", "絶対値", "1次不等式", "式と証明", "複素数"]),
-                    (["図形と方程式", "軌跡", "領域", "内分", "外分", "点と直線"],
-                     ["図形と方程式", "直線", "円", "軌跡", "領域"]),
-                    (["指数", "対数", "log", "常用対数", "底の変換"],
-                     ["指数", "対数"]),
-                    (["微分", "積分", "導関数", "極大", "極小", "極値", "定積分", "不定積分", "∫"],
-                     ["微分", "積分", "導関数", "面積"]),
-                    (["数列", "等差", "等比", "漸化式", "帰納法", "階差", "σ", "∑", "Σ"],
-                     ["数列", "漸化式", "帰納法"]),
-                    (["ベクトル", "内積", "位置ベクトル", "法線"],
-                     ["ベクトル", "内積"])
-                ]
-                for group in unitGroups {
-                    let triggerHits = group.triggers.filter { lowT.contains($0) }.count
-                    if triggerHits > 0 && group.chapterWords.contains(where: { lowS.contains($0) }) {
-                        score += 8 + min(triggerHits * 3, 9)
-                    }
-                }
-                return score
-            }
-
-            func scoreCandidate(_ hit: ProblemSearchHit) -> Int {
-                let snippet = hit.snippet
-                guard !snippet.isEmpty else { return 0 }
-                // 当該問題の topic を最優先
-                let directText = [item.topic ?? "", item.bookHint ?? ""].joined(separator: " ")
-                var total = mathUnitScore(text: directText, snippet: snippet) * 3
-                // 同一ページ（または前後1ページ）の他問題の topic も補助ヒントに加味
-                let samePageTopics = self.allItems
-                    .filter { $0.id != item.id && $0.pdfPageIndex == item.pdfPageIndex }
-                    .compactMap { $0.topic }
-                    .joined(separator: " ")
-                total += mathUnitScore(text: samePageTopics, snippet: snippet)
-                if total == 0 {
-                    let nearPageTopics = self.allItems
-                        .filter { $0.id != item.id && abs($0.pdfPageIndex - item.pdfPageIndex) == 1 }
-                        .compactMap { $0.topic }
-                        .joined(separator: " ")
-                    total += mathUnitScore(text: nearPageTopics, snippet: snippet)
-                }
-                return total
-            }
-
-            func resolveAndOpen(_ candidates: [ProblemSearchHit]) {
-                guard !candidates.isEmpty else {
-                    self.statusBanner = "「\(item.label)」が見つかりませんでした。"
-                    return
-                }
-                if candidates.count == 1 {
-                    finishOpen(candidates[0])
-                    return
-                }
-                let scored = candidates
-                    .map { (hit: $0, score: scoreCandidate($0)) }
-                    .sorted { a, b in
-                        if a.score != b.score { return a.score > b.score }
-                        return a.hit.pageNum < b.hit.pageNum
-                    }
-                // 単元・キーワードのスコアが明確にトップ1なら、候補ポップアップを出さず1タップで即オープン
-                if scored[0].score > 0 && scored[0].score > scored[1].score {
-                    finishOpen(scored[0].hit)
-                    return
-                }
+            } else {
                 self.pendingCandidatesItem = item
-                self.pendingCandidates = scored.map(\.hit)
+                self.pendingCandidates = result.ranked
             }
-
-            let specificPrefixes = ["基本", "重要", "応用", "発展"]
-
-            if item.isSpecificExample {
-                // 「基本例題136」などの指定がある場合は同じ種類のみ許可（重要例題136等と絶対に混ぜない）
-                let strictHits = hits.filter { matchesWithBoundary($0.title, exactQuery: normQ) }
-                resolveAndOpen(strictHits.isEmpty ? hits : strictHits)
-                return
-            }
-
-            if qKind == "例題" && !qNum.isEmpty {
-                // 裸の「例題136」: まず前に「基本/重要/応用/発展」が付かない純粋な「例題136」を優先
-                let bareHits = hits.filter { hit in
-                    let nt = PDFAssignmentExtractor.normalizeCompact(hit.title)
-                    guard matchesWithBoundary(nt, exactQuery: normQ), let r = nt.range(of: normQ) else { return false }
-                    let before = String(nt[..<r.lowerBound])
-                    return !specificPrefixes.contains(where: { before.hasSuffix($0) })
-                }
-                if !bareHits.isEmpty {
-                    resolveAndOpen(bareHits)
-                    return
-                }
-                // 純粋な「例題」が無い教材では、単元スコアで1件に絞れれば即オープン・同点のみ選択
-                let numHits = hits.filter { matchesWithBoundary($0.title, exactQuery: normQ) }
-                resolveAndOpen(numHits.isEmpty ? hits : numHits)
-                return
-            }
-
-            // 練習・演習・EX などその他
-            let exactMatches = hits.filter { matchesWithBoundary($0.title, exactQuery: normQ) }
-            resolveAndOpen(exactMatches.isEmpty ? hits : exactMatches)
         }
     }
 }
