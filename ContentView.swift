@@ -2430,32 +2430,55 @@ struct ContentView: View {
         }
     }
 
+    /// 保存済みキャッシュ（linkedProblemTitle / linkedSlideURL）がこの問題番号と矛盾していないか検証する
+    private func isTrustedCachedLink(for item: AssignmentItem) -> Bool {
+        guard let num = item.numberPart.isEmpty ? nil : item.numberPart else { return true }
+        if let title = item.linkedProblemTitle, !title.isEmpty {
+            let normTitle = PDFAssignmentExtractor.normalizeCompact(title)
+            let normNum = PDFAssignmentExtractor.normalizeCompact(num)
+            if !normTitle.contains(normNum) {
+                return false
+            }
+        }
+        return true
+    }
+
     private func syncTextbookForAssignmentItem(_ item: AssignmentItem, parentNoteID: UUID) {
         textbookSyncToken &+= 1
         let syncToken = textbookSyncToken
         let allItems = store.notes.first(where: { $0.id == parentNoteID })?.pdfAssignmentItems ?? []
-        if let savedURL = item.linkedSlideURL, !savedURL.isEmpty {
-            webModel.openLinkedTextbook(
-                pageNum: item.linkedTextbookPage,
-                slideURL: savedURL,
-                title: item.linkedProblemTitle ?? item.label
+        let trustedCache = isTrustedCachedLink(for: item)
+
+        // キャッシュが明らかに別の問題と紐づいている場合は自動破棄して再検索する
+        if !trustedCache {
+            store.updateAssignmentLink(
+                itemID: item.id,
+                in: parentNoteID,
+                textbookPage: nil,
+                slideURL: nil,
+                problemTitle: nil,
+                clearExisting: true
             )
-            return
-        }
-        if let savedPage = item.linkedTextbookPage, savedPage > 0 {
-            webModel.openLinkedTextbook(pageNum: savedPage, slideURL: nil, title: item.linkedProblemTitle ?? item.label)
-            return
-        }
-        // 直近の紐付け済みページ（前後の問題）を参考値にし、同点候補があるときも止まらず追従させる
-        let neighborPage: Int? = {
-            if let idx = allItems.firstIndex(where: { $0.id == item.id }) {
-                let prevPages = allItems[..<idx].reversed().compactMap(\.linkedTextbookPage).filter { $0 > 0 }
-                if let p = prevPages.first { return p }
-                let nextPages = allItems[idx...].dropFirst().compactMap(\.linkedTextbookPage).filter { $0 > 0 }
-                if let n = nextPages.first { return n }
+        } else {
+            if let savedURL = item.linkedSlideURL, !savedURL.isEmpty {
+                webModel.openLinkedTextbook(
+                    pageNum: item.linkedTextbookPage,
+                    slideURL: savedURL,
+                    title: item.linkedProblemTitle ?? item.label
+                )
+                return
             }
-            return webModel.currentSlideTextbookPage > 0 ? webModel.currentSlideTextbookPage : nil
-        }()
+            if let savedPage = item.linkedTextbookPage, savedPage > 0 {
+                webModel.openLinkedTextbook(pageNum: savedPage, slideURL: nil, title: item.linkedProblemTitle ?? item.label)
+                return
+            }
+        }
+
+        // まだ教材を開いていない場合は検索エラーを出さず待機する
+        guard webModel.hasTextbookParams else {
+            pendingAutoAssignment = (item: item, parentNoteID: parentNoteID)
+            return
+        }
 
         webModel.searchProblemNumber(item.searchQuery) { hits, errMsg in
             // 途中でさらに別の問題へ切り替わっていたら古い結果を捨てる
@@ -2480,22 +2503,8 @@ struct ContentView: View {
                 self.webModel.selectSearchHit(best, preferPaper: false)
                 return
             }
-            // 同点候補が複数ある場合も、前後問題の教材ページに最も近い候補へ自動追従する
-            let pool = result.ranked.isEmpty ? hits : result.ranked
-            let chosen: ProblemSearchHit = {
-                if let refPage = neighborPage {
-                    let withPage = pool.filter { $0.pageNum > 0 }
-                    if let closest = withPage.min(by: { abs($0.pageNum - refPage) < abs($1.pageNum - refPage) }) {
-                        return closest
-                    }
-                }
-                return pool[0]
-            }()
-            self.webModel.selectSearchHit(chosen, preferPaper: false)
-            if pool.count > 1 {
-                let pText = chosen.pageNum > 0 ? "（P\(chosen.pageNum)）" : ""
-                self.showToast("\(chosen.title)\(pText) を表示中（他候補あり）")
-            }
+            // 同点候補のときは誤ったページ番号（例: 別単元の P94）へ自動ジャンプせず、候補選択を案内する
+            self.showToast("「\(item.label)」の候補が \(result.ranked.count) 件あります（課題リストから選んでください）")
         }
     }
 
@@ -4867,12 +4876,37 @@ private struct AssignmentListSheet: View {
                                     .background(Color.accentColor.opacity(0.16), in: Capsule())
                             }
                             if let tp = item.linkedTextbookPage, tp > 0 {
-                                Text("教材P\(tp)")
-                                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                                Menu {
+                                    Button {
+                                        openAssignmentItem(item, openScratchpad: false)
+                                    } label: {
+                                        Label("この教材ページを開く", systemImage: "book")
+                                    }
+                                    Button(role: .destructive) {
+                                        store.updateAssignmentLink(
+                                            itemID: item.id,
+                                            in: noteID,
+                                            textbookPage: nil,
+                                            slideURL: nil,
+                                            problemTitle: nil,
+                                            clearExisting: true
+                                        )
+                                    } label: {
+                                        Label("キャッシュをリセット", systemImage: "arrow.counterclockwise")
+                                    }
+                                } label: {
+                                    HStack(spacing: 2) {
+                                        Text("教材P\(tp)")
+                                            .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                                        Image(systemName: "xmark.circle.fill")
+                                            .font(.system(size: 9))
+                                            .opacity(0.7)
+                                    }
                                     .foregroundColor(.teal)
                                     .padding(.horizontal, 5)
                                     .padding(.vertical, 1)
                                     .background(Color.teal.opacity(0.14), in: Capsule())
+                                }
                             }
                             if let hint = item.bookHint, !hint.isEmpty {
                                 Text(hint)

@@ -1357,13 +1357,13 @@ enum WebScripts {
         }
     }
 
-    // フォールバック: 現在アクティブなスライドヘッダーからページ番号候補を読む
-    const nodes = document.querySelectorAll('.page_num, .page-num, .pageNum, .active [data-page], [data-current-page], header h1, .header .title, h1, h2');
+    // フォールバック: 現在アクティブなスライドの明示的なページ番号属性のみを読む（見出し等の本文数字誤爆を防止）
+    const nodes = document.querySelectorAll('.page_num, .page-num, .pageNum, .active [data-current-page], [data-current-page]');
     for (const el of nodes) {
-        const dp = parsePageVal((el.getAttribute && (el.getAttribute('data-current-page') || el.getAttribute('data-page'))) || '');
+        const dp = parsePageVal((el.getAttribute && el.getAttribute('data-current-page')) || '');
         if (dp > 0) return dp;
-        const txt = String(el.textContent || '');
-        const m = txt.match(/(?:[Pp]\.?\s*(\d{1,4})|(\d{1,4})\s*ページ)/);
+        const txt = String(el.textContent || '').trim();
+        const m = txt.match(/^(?:[Pp]\.?\s*(\d{1,4})|(\d{1,4})\s*ページ)$/);
         if (m) {
             const n = parsePageVal(m[1] || m[2]);
             if (n > 0) return n;
