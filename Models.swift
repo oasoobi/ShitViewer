@@ -430,6 +430,21 @@ final class NoteStore: ObservableObject {
 
     private let baseDirectory: URL
     private let lastSelectedKey = "\(AppConfig.storageKeyPrefix).lastSelectedNoteID"
+    private let lastScratchpadPaperStyleKey = "\(AppConfig.storageKeyPrefix).lastScratchpadPaperStyle"
+
+    /// ノート内で作るルーズリーフの罫線：直前に作った（または罫線を変えた）ルーズリーフの設定を覚え、
+    /// 履歴がなければ無地から始める。
+    var preferredScratchpadPaperStyle: PaperStyle {
+        if let raw = UserDefaults.standard.string(forKey: lastScratchpadPaperStyleKey),
+           let style = PaperStyle(rawValue: raw) {
+            return style
+        }
+        return .plain
+    }
+
+    func rememberScratchpadPaperStyle(_ style: PaperStyle) {
+        UserDefaults.standard.set(style.rawValue, forKey: lastScratchpadPaperStyleKey)
+    }
     private let saveDebounce: TimeInterval = 0.6
 
     init() {
@@ -1194,6 +1209,7 @@ final class NoteStore: ObservableObject {
             folderID: source?.folderID
         )
         notes.append(scratch)
+        rememberScratchpadPaperStyle(paperStyle)
         splitDrawings[scratch.id] = PKDrawing()
         overlayDrawings[scratch.id] = PKDrawing()
         if let aid = assignmentItemID,
@@ -1284,6 +1300,10 @@ final class NoteStore: ObservableObject {
         guard let index = notes.firstIndex(where: { $0.id == id }) else { return }
         guard notes[index].paperStyle != style else { return }
         notes[index].paperStyle = style
+        // ルーズリーフの罫線を変えたら、次に作るルーズリーフの初期値として覚えておく。
+        if notes[index].isScratchpad {
+            rememberScratchpadPaperStyle(style)
+        }
         notes[index].updatedAt = Date()
         dirtyIndex = true
         scheduleSave()

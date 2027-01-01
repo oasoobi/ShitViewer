@@ -2589,7 +2589,7 @@ struct LibraryView: View {
             }
         } else if !note.isScratchpad {
             Button {
-                let leafID = store.openOrCreateScratchpad(for: note.id, paperStyle: .grid)
+                let leafID = store.openOrCreateScratchpad(for: note.id, paperStyle: store.preferredScratchpadPaperStyle)
                 onOpenNote(leafID)
             } label: {
                 Label("ルーズリーフを開く", systemImage: "note.text")

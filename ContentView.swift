@@ -609,7 +609,7 @@ struct ContentView: View {
                                 for: target.id,
                                 assignmentItemID: itemID,
                                 label: label,
-                                paperStyle: .grid
+                                paperStyle: store.preferredScratchpadPaperStyle
                             )
                             store.setWorkspaceMode(preservedMode, for: leafID)
                             activeAssignmentID = itemID
@@ -2576,7 +2576,7 @@ struct ContentView: View {
                 for: parentNoteID,
                 assignmentItemID: item.id,
                 label: item.label,
-                paperStyle: .grid
+                paperStyle: store.preferredScratchpadPaperStyle
             )
             store.setWorkspaceMode(preservedMode, for: leafID)
         } else {
@@ -2666,7 +2666,8 @@ struct ContentView: View {
             modeRaw = WorkspaceMode.split.rawValue
         }
         preserveWorkspaceOnNextSelect = true
-        let targetStyle: PaperStyle = current.hasPDF ? .grid : current.paperStyle
+        // ノート内ルーズリーフは直前の設定を引き継ぎ、履歴がなければ無地から始める。
+        let targetStyle: PaperStyle = store.preferredScratchpadPaperStyle
         if current.hasPDF && !(current.pdfAssignmentItems ?? []).isEmpty {
             _ = store.ensureAssignmentSheets(
                 for: current.id,
