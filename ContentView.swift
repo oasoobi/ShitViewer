@@ -3509,6 +3509,10 @@ private struct TableOfContentsSheet: View {
                     Text("この画面では目次を読み取れませんでした")
                         .font(.subheadline)
                         .foregroundColor(.secondary)
+                    Button("もう一度読み込む") {
+                        webModel.openTableOfContents()
+                    }
+                    .buttonStyle(.bordered)
                     Button("問題番号・ページで探す") {
                         selectedTab = .problem
                     }

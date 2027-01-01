@@ -2009,10 +2009,18 @@ final class WebViewModel: ObservableObject {
         )
     }
 
+    /// 目次を読んだ WebView（紙面ビューアか小問スライドのポップアップか）。
+    /// 目次項目のクリックは、読んだ側と同じ WebView で行う。
+    private weak var tocSourceView: WKWebView?
+
     func openTableOfContents() {
-        // viewer / slide どちらも裏の #indexList を読んでネイティブシートで表示する
-        guard let main = webView ?? currentView else { return }
-        main.evaluateJavaScript(WebScripts.readTOCEntries) { [weak self] result, _ in
+        // viewer / slide どちらも裏の #indexList を読んでネイティブシートで表示する。
+        // 未完了の課題から問題を開いた場合は小問スライドがポップアップで開いているため、
+        // メイン WebView（裏は本棚のことがある）ではなく、表示中の WebView（currentView）
+        // から読む。メイン固定だと本棚を読んでしまい、目次が空になる。
+        guard let view = currentView else { return }
+        tocSourceView = view
+        view.evaluateJavaScript(WebScripts.readTOCEntries) { [weak self] result, _ in
             guard let self = self,
                   let json = result as? String,
                   let data = json.data(using: .utf8),
@@ -2036,9 +2044,15 @@ final class WebViewModel: ObservableObject {
         guard entry.idx >= 0, !entry.tag.isEmpty else { return }
         showTOCSheet = false
         let js = WebScripts.clickTOCEntry(tag: entry.tag, idx: entry.idx)
-        webView?.evaluateJavaScript(js) { [weak self] _, _ in
+        // 目次を読んだ側と同じ WebView でクリックする（小問スライドのポップアップで
+        // 読んだ目次は、そのポップアップ内で移動させる）。
+        let target = tocSourceView ?? currentView
+        target?.evaluateJavaScript(js) { [weak self] _, _ in
             DispatchQueue.main.async {
-                if self?.hasPopup == true {
+                // 紙面ビューア（メイン）で読んだ目次の場合だけ、裏にあった
+                // ポップアップを閉じて紙面を表示する。ポップアップで読んだ
+                // 目次の場合はポップアップを残す。
+                if target === self?.webView, self?.hasPopup == true {
                     self?.closePopup()
                 }
             }
