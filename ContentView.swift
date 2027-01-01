@@ -982,24 +982,6 @@ struct ContentView: View {
                     webModel.reload()
                 }
             }
-            Button {
-                webModel.openHome()
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "books.vertical")
-                        .font(.subheadline.weight(.medium))
-                    Text("本棚")
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-                .foregroundColor(.primary)
-                .padding(.horizontal, 10)
-                .frame(height: 36)
-                .contentShape(Capsule())
-            }
-            .buttonStyle(SVPTapButtonStyle())
-            .accessibilityLabel("本棚を開く（教材切替）")
         }
         .padding(.horizontal, 5)
         .frame(height: 44)
@@ -1780,6 +1762,24 @@ struct ContentView: View {
                     .accessibilityLabel("目次を開く")
 
                     Button {
+                        webModel.openHome()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "books.vertical")
+                                .font(.subheadline.weight(.semibold))
+                            Text("本棚")
+                                .font(.subheadline.weight(.bold))
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 38)
+                        .foregroundColor(.primary)
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(SVPTapButtonStyle())
+                    .accessibilityLabel("本棚を開く（教材切替）")
+
+                    Button {
                         webModel.slideNext()
                     } label: {
                         Image(systemName: "chevron.right")
@@ -1852,6 +1852,18 @@ struct ContentView: View {
                     }
                     .buttonStyle(SVPTapButtonStyle())
                     .accessibilityLabel("目次を開く")
+
+                    Button {
+                        webModel.openHome()
+                    } label: {
+                        Image(systemName: "books.vertical")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(width: 40, height: 38)
+                            .foregroundColor(.primary)
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(SVPTapButtonStyle())
+                    .accessibilityLabel("本棚を開く（教材切替）")
 
                     Button {
                         webModel.slideNext()

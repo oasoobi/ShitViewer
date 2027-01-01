@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import PencilKit
 import UniformTypeIdentifiers
 
 // MARK: - サイドバー項目・並び順
@@ -10,6 +11,7 @@ enum LibrarySidebarTab: String, CaseIterable, Identifiable, Hashable {
     case assignments
     case pdfs
     case looseLeaf
+    case whiteboard
 
     var id: String { rawValue }
 
@@ -20,6 +22,7 @@ enum LibrarySidebarTab: String, CaseIterable, Identifiable, Hashable {
         case .assignments: return "未完了の課題"
         case .pdfs: return "PDF"
         case .looseLeaf: return "ルーズリーフ"
+        case .whiteboard: return "ホワイトボード"
         }
     }
 
@@ -30,6 +33,7 @@ enum LibrarySidebarTab: String, CaseIterable, Identifiable, Hashable {
         case .assignments: return "checklist"
         case .pdfs: return "doc.richtext"
         case .looseLeaf: return "note.text"
+        case .whiteboard: return "scribble.variable"
         }
     }
 }
@@ -138,10 +142,12 @@ private struct NotebookCoverView: View {
         return GeometryReader { geo in
             let w = geo.size.width
             let h = geo.size.height
-            let r = max(8, w * 0.055)
-            let paperPeek = max(5, w * 0.038)
-            let bandW = max(8, w * 0.068)
-            let bandInset = max(14, w * 0.12)
+            let mini = w < 72
+            let r: CGFloat = mini ? max(4, w * 0.14) : max(8, w * 0.055)
+            let paperPeek: CGFloat = mini ? 2.5 : max(5, w * 0.038)
+            let bandW: CGFloat = mini ? 3.5 : max(8, w * 0.068)
+            let bandInset: CGFloat = mini ? 4.5 : max(14, w * 0.12)
+            let spineW: CGFloat = mini ? 5 : max(12, w * 0.09)
 
             ZStack(alignment: .leading) {
                 RoundedRectangle(cornerRadius: r, style: .continuous)
@@ -150,9 +156,9 @@ private struct NotebookCoverView: View {
                         RoundedRectangle(cornerRadius: r, style: .continuous)
                             .strokeBorder(Color.black.opacity(isDark ? 0.28 : 0.09), lineWidth: 0.6)
                     )
-                    .frame(width: w - 2, height: h - 3)
-                    .offset(x: 2, y: 1.5)
-                    .shadow(color: Color.black.opacity(isDark ? 0.36 : 0.12), radius: 7, x: 0, y: 4)
+                    .frame(width: max(w - (mini ? 1 : 2), 1), height: max(h - (mini ? 1.5 : 3), 1))
+                    .offset(x: mini ? 1 : 2, y: mini ? 0.75 : 1.5)
+                    .shadow(color: Color.black.opacity(isDark ? 0.36 : 0.12), radius: mini ? 2 : 7, x: 0, y: mini ? 1 : 4)
 
                 ZStack(alignment: .topLeading) {
                     RoundedRectangle(cornerRadius: r, style: .continuous)
@@ -170,7 +176,7 @@ private struct NotebookCoverView: View {
                             startPoint: .leading,
                             endPoint: .trailing
                         )
-                        .frame(width: max(12, w * 0.09))
+                        .frame(width: spineW)
                         Rectangle()
                             .fill(Color.black.opacity(0.08))
                             .frame(width: 0.75)
@@ -188,11 +194,11 @@ private struct NotebookCoverView: View {
                                 )
                             )
                             .frame(width: bandW)
-                            .shadow(color: Color.black.opacity(0.16), radius: 1.5, x: -0.5, y: 0)
+                            .shadow(color: Color.black.opacity(0.16), radius: mini ? 0.5 : 1.5, x: -0.5, y: 0)
                             .padding(.trailing, bandInset)
                     }
 
-                    if hasStrokes {
+                    if !mini && hasStrokes {
                         Image(uiImage: thumbnail)
                             .resizable()
                             .scaledToFill()
@@ -206,23 +212,25 @@ private struct NotebookCoverView: View {
                             .position(x: (w - paperPeek) * 0.42, y: h * 0.48)
                     }
 
-                    VStack {
-                        Spacer()
-                        HStack(spacing: 4) {
-                            Image(systemName: note.paperStyle == .grid ? "square.grid.3x3" : (note.paperStyle == .dots ? "circle.grid.3x3" : "doc"))
-                                .font(.system(size: 10, weight: .semibold))
-                            Text(note.paperStyle.title)
-                                .font(.system(size: 10, weight: .semibold))
+                    if !mini {
+                        VStack {
+                            Spacer()
+                            HStack(spacing: 4) {
+                                Image(systemName: note.paperStyle == .grid ? "square.grid.3x3" : (note.paperStyle == .dots ? "circle.grid.3x3" : "doc"))
+                                    .font(.system(size: 10, weight: .semibold))
+                                Text(note.paperStyle.title)
+                                    .font(.system(size: 10, weight: .semibold))
+                            }
+                            .foregroundColor(.white.opacity(0.82))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Color.black.opacity(0.18), in: Capsule())
+                            .padding(.leading, max(10, w * 0.08))
+                            .padding(.bottom, 10)
                         }
-                        .foregroundColor(.white.opacity(0.82))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(Color.black.opacity(0.18), in: Capsule())
-                        .padding(.leading, max(10, w * 0.08))
-                        .padding(.bottom, 10)
                     }
 
-                    if note.isPinned {
+                    if !mini && note.isPinned {
                         VStack {
                             HStack {
                                 Spacer()
@@ -243,7 +251,7 @@ private struct NotebookCoverView: View {
                         }
                     }
 
-                    if looseLeafCount > 0 {
+                    if !mini && looseLeafCount > 0 {
                         VStack {
                             Spacer()
                             HStack {
@@ -266,11 +274,11 @@ private struct NotebookCoverView: View {
                         }
                     }
                 }
-                .frame(width: w - paperPeek, height: h)
+                .frame(width: max(w - paperPeek, 1), height: h)
                 .clipShape(RoundedRectangle(cornerRadius: r, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: r, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.75)
+                        .strokeBorder(Color.white.opacity(0.22), lineWidth: mini ? 0.5 : 0.75)
                 )
             }
         }
@@ -282,7 +290,8 @@ private struct NotebookCoverView: View {
         return GeometryReader { geo in
             let w = geo.size.width
             let h = geo.size.height
-            let r = max(8, w * 0.05)
+            let mini = w < 72
+            let r: CGFloat = mini ? max(4, w * 0.14) : max(8, w * 0.05)
 
             ZStack(alignment: .leading) {
                 if note.pdfPageCount > 1 {
@@ -292,76 +301,78 @@ private struct NotebookCoverView: View {
                             RoundedRectangle(cornerRadius: r, style: .continuous)
                                 .strokeBorder(Color.black.opacity(isDark ? 0.35 : 0.10), lineWidth: 0.6)
                         )
-                        .frame(width: w - 2, height: h - 4)
-                        .offset(x: 4, y: 2)
+                        .frame(width: max(w - (mini ? 1 : 2), 1), height: max(h - (mini ? 2 : 4), 1))
+                        .offset(x: mini ? 2 : 4, y: mini ? 1 : 2)
                 }
 
                 ZStack {
                     Image(uiImage: thumbnail)
                         .resizable()
                         .scaledToFill()
-                        .frame(width: max(w - 4, 1), height: h)
+                        .frame(width: max(w - (mini ? 2 : 4), 1), height: h)
                         .clipped()
 
-                    VStack {
-                        HStack(alignment: .top) {
-                            Text("PDF · \(note.pdfPageCount)p")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundColor(.white)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 3)
-                                .background(Color.red.opacity(0.86), in: Capsule())
-
-                            Spacer()
-
-                            if note.isPinned {
-                                Image(systemName: "star.fill")
-                                    .font(.system(size: 11, weight: .bold))
-                                    .foregroundColor(.yellow)
-                                    .padding(5)
-                                    .background(Color.black.opacity(0.54), in: Circle())
-                            }
-                        }
-                        .padding(7)
-
-                        Spacer()
-
-                        HStack(alignment: .bottom) {
-                            if let summary = assignmentSummary {
-                                Text("課題 \(summary.done)/\(summary.total)")
+                    if !mini {
+                        VStack {
+                            HStack(alignment: .top) {
+                                Text("PDF · \(note.pdfPageCount)p")
                                     .font(.system(size: 10, weight: .bold))
                                     .foregroundColor(.white)
-                                    .padding(.horizontal, 7)
+                                    .padding(.horizontal, 6)
                                     .padding(.vertical, 3)
-                                    .background(
-                                        (summary.done == summary.total ? Color.green : Color.accentColor).opacity(0.92),
-                                        in: Capsule()
-                                    )
-                            }
-                            Spacer()
-                            if looseLeafCount > 0 {
-                                HStack(spacing: 2) {
-                                    Image(systemName: "note.text")
-                                        .font(.system(size: 9, weight: .bold))
-                                    Text("\(looseLeafCount)")
-                                        .font(.system(size: 9, weight: .bold))
+                                    .background(Color.red.opacity(0.86), in: Capsule())
+
+                                Spacer()
+
+                                if note.isPinned {
+                                    Image(systemName: "star.fill")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundColor(.yellow)
+                                        .padding(5)
+                                        .background(Color.black.opacity(0.54), in: Circle())
                                 }
-                                .foregroundColor(.white)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 3)
-                                .background(Color.teal.opacity(0.92), in: Capsule())
                             }
+                            .padding(7)
+
+                            Spacer()
+
+                            HStack(alignment: .bottom) {
+                                if let summary = assignmentSummary {
+                                    Text("課題 \(summary.done)/\(summary.total)")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 3)
+                                        .background(
+                                            (summary.done == summary.total ? Color.green : Color.accentColor).opacity(0.92),
+                                            in: Capsule()
+                                        )
+                                }
+                                Spacer()
+                                if looseLeafCount > 0 {
+                                    HStack(spacing: 2) {
+                                        Image(systemName: "note.text")
+                                            .font(.system(size: 9, weight: .bold))
+                                        Text("\(looseLeafCount)")
+                                            .font(.system(size: 9, weight: .bold))
+                                    }
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 3)
+                                    .background(Color.teal.opacity(0.92), in: Capsule())
+                                }
+                            }
+                            .padding(7)
                         }
-                        .padding(7)
                     }
                 }
-                .frame(width: max(w - 4, 1), height: h)
+                .frame(width: max(w - (mini ? 2 : 4), 1), height: h)
                 .clipShape(RoundedRectangle(cornerRadius: r, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: r, style: .continuous)
-                        .strokeBorder(isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.10), lineWidth: 0.75)
+                        .strokeBorder(isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.10), lineWidth: mini ? 0.5 : 0.75)
                 )
-                .shadow(color: Color.black.opacity(isDark ? 0.36 : 0.12), radius: 7, x: 0, y: 4)
+                .shadow(color: Color.black.opacity(isDark ? 0.36 : 0.12), radius: mini ? 2 : 7, x: 0, y: mini ? 1 : 4)
             }
         }
         .aspectRatio(0.76, contentMode: .fit)
@@ -371,7 +382,8 @@ private struct NotebookCoverView: View {
         GeometryReader { geo in
             let w = geo.size.width
             let h = geo.size.height
-            let r = max(8, w * 0.045)
+            let mini = w < 72
+            let r: CGFloat = mini ? max(4, w * 0.14) : max(8, w * 0.045)
 
             ZStack(alignment: .leading) {
                 Image(uiImage: thumbnail)
@@ -393,18 +405,20 @@ private struct NotebookCoverView: View {
                 }
                 .padding(.leading, max(7, w * 0.048))
 
-                VStack {
-                    HStack {
+                if !mini {
+                    VStack {
+                        HStack {
+                            Spacer()
+                            Text("ルーズリーフ")
+                                .font(.system(size: 9.5, weight: .bold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3)
+                                .background(Color.teal.opacity(0.90), in: Capsule())
+                        }
+                        .padding(7)
                         Spacer()
-                        Text("ルーズリーフ")
-                            .font(.system(size: 9.5, weight: .bold))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 3)
-                            .background(Color.teal.opacity(0.90), in: Capsule())
                     }
-                    .padding(7)
-                    Spacer()
                 }
             }
             .frame(width: w, height: h)
@@ -490,6 +504,11 @@ struct LibraryView: View {
     @State private var searchText: String = ""
     @State private var sortOrder: LibrarySortOrder = .updated
     @State private var isListMode: Bool = false
+
+    // メモリ上専用（一切保存されない）ホワイトボード状態
+    @StateObject private var whiteboardController = WhiteboardController()
+    @State private var whiteboardPaperStyle: PaperStyle = .dots
+    @State private var whiteboardFingerDraw: Bool = true
 
     // モーダル / アラート状態
     @State private var showPDFImporter = false
@@ -582,7 +601,7 @@ struct LibraryView: View {
                 if !note.hasPDF { return false }
             case .looseLeaf:
                 if !note.isScratchpad { return false }
-            case .assignments:
+            case .assignments, .whiteboard:
                 return false
             }
 
@@ -647,20 +666,19 @@ struct LibraryView: View {
                 }
             }
             .listStyle(.sidebar)
-            .navigationTitle("ライブラリ")
             .navigationBarTitleDisplayMode(.inline)
         } detail: {
             NavigationStack {
                 detailContent
-                    .navigationTitle(pageTitle)
-                    .navigationBarTitleDisplayMode(.large)
-                    .searchable(
+                    .navigationTitle(activeTab == .whiteboard ? "ホワイトボード" : pageTitle)
+                    .navigationBarTitleDisplayMode(activeTab == .whiteboard ? .inline : .large)
+                    .modifier(OptionalSearchableModifier(
+                        isEnabled: activeTab != .assignments && activeTab != .whiteboard,
                         text: $searchText,
-                        placement: .toolbar,
                         prompt: "タイトル・PDF名で検索"
-                    )
+                    ))
                     .toolbar {
-                        if currentFolder != nil {
+                        if currentFolder != nil && activeTab == .documents {
                             ToolbarItem(placement: .topBarLeading) {
                                 Button {
                                     setCurrentFolder(nil)
@@ -670,7 +688,49 @@ struct LibraryView: View {
                             }
                         }
 
-                        if activeTab != .assignments {
+                        if activeTab == .whiteboard {
+                            ToolbarItemGroup(placement: .primaryAction) {
+                                Button {
+                                    whiteboardController.undo()
+                                } label: {
+                                    Label("戻す", systemImage: "arrow.uturn.backward")
+                                }
+                                .disabled(!whiteboardController.canUndo)
+
+                                Button {
+                                    whiteboardController.redo()
+                                } label: {
+                                    Label("やり直す", systemImage: "arrow.uturn.forward")
+                                }
+                                .disabled(!whiteboardController.canRedo)
+
+                                Menu {
+                                    ForEach(PaperStyle.allCases) { style in
+                                        Button {
+                                            whiteboardPaperStyle = style
+                                        } label: {
+                                            if whiteboardPaperStyle == style {
+                                                Label(style.title, systemImage: "checkmark")
+                                            } else {
+                                                Text(style.title)
+                                            }
+                                        }
+                                    }
+                                    Divider()
+                                    Toggle(isOn: $whiteboardFingerDraw) {
+                                        Label("指でも描画", systemImage: "hand.draw")
+                                    }
+                                } label: {
+                                    Label("用紙", systemImage: "square.grid.3x3")
+                                }
+
+                                Button(role: .destructive) {
+                                    whiteboardController.clear()
+                                } label: {
+                                    Label("全消去", systemImage: "trash")
+                                }
+                            }
+                        } else if activeTab != .assignments {
                             ToolbarItemGroup(placement: .primaryAction) {
                                 Menu {
                                     ForEach(LibrarySortOrder.allCases) { order in
@@ -876,7 +936,14 @@ struct LibraryView: View {
 
     @ViewBuilder
     private var detailContent: some View {
-        if activeTab == .assignments {
+        if activeTab == .whiteboard {
+            EphemeralWhiteboardView(
+                controller: whiteboardController,
+                paperStyle: whiteboardPaperStyle,
+                allowFingerDrawing: whiteboardFingerDraw,
+                isDark: effectiveIsDark
+            )
+        } else if activeTab == .assignments {
             ScrollView {
                 fullAssignmentsList
                     .padding(.horizontal, 24)
@@ -1509,6 +1576,7 @@ struct LibraryView: View {
         case .pdfs: return "PDF がありません"
         case .looseLeaf: return "ルーズリーフがありません"
         case .assignments: return "未完了の課題はありません"
+        case .whiteboard: return ""
         case .documents: return currentFolder != nil ? "このフォルダは空です" : "ノートがまだありません"
         }
     }
@@ -1521,7 +1589,7 @@ struct LibraryView: View {
         case .favorites: return "ノートの「▾」や長押しから星を付けられます。"
         case .pdfs: return "ツールバーの「+」→「PDF を読み込む…」から追加できます。"
         case .looseLeaf: return "ノートや課題の各問題からルーズリーフを作るとここにまとまります。"
-        case .assignments: return ""
+        case .assignments, .whiteboard: return ""
         case .documents: return "ツールバーの「+」からノート作成や PDF 読み込みができます。"
         }
     }
@@ -1540,6 +1608,201 @@ struct LibraryView: View {
             let fmt = DateFormatter()
             fmt.dateFormat = cal.isDate(date, equalTo: Date(), toGranularity: .year) ? "M/d H:mm" : "yyyy/M/d"
             return fmt.string(from: date)
+        }
+    }
+}
+
+// MARK: - 条件付き標準 .searchable 修飾子
+
+private struct OptionalSearchableModifier: ViewModifier {
+    let isEnabled: Bool
+    @Binding var text: String
+    let prompt: String
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if isEnabled {
+            content.searchable(text: $text, placement: .toolbar, prompt: prompt)
+        } else {
+            content
+        }
+    }
+}
+
+// MARK: - 保存されない一時ホワイトボード（完全メモリ上）
+
+final class WhiteboardController: ObservableObject {
+    @Published var canUndo = false
+    @Published var canRedo = false
+    var drawing = PKDrawing()
+    weak var canvasView: PKCanvasView?
+
+    func updateUndoState() {
+        let um = canvasView?.undoManager
+        let nu = um?.canUndo ?? false
+        let nr = um?.canRedo ?? false
+        if canUndo != nu { canUndo = nu }
+        if canRedo != nr { canRedo = nr }
+    }
+
+    func undo() {
+        canvasView?.undoManager?.undo()
+        if let d = canvasView?.drawing { drawing = d }
+        updateUndoState()
+    }
+
+    func redo() {
+        canvasView?.undoManager?.redo()
+        if let d = canvasView?.drawing { drawing = d }
+        updateUndoState()
+    }
+
+    func clear() {
+        drawing = PKDrawing()
+        guard let canvas = canvasView else { return }
+        canvas.drawing = PKDrawing()
+        updateUndoState()
+    }
+}
+
+private struct EphemeralWhiteboardView: View {
+    @ObservedObject var controller: WhiteboardController
+    let paperStyle: PaperStyle
+    let allowFingerDrawing: Bool
+    let isDark: Bool
+
+    var body: some View {
+        ZStack {
+            WhiteboardPaperBackground(style: paperStyle, isDark: isDark)
+                .ignoresSafeArea()
+
+            WhiteboardPKCanvas(
+                controller: controller,
+                allowFingerDrawing: allowFingerDrawing,
+                isDark: isDark
+            )
+            .ignoresSafeArea(edges: .bottom)
+        }
+    }
+}
+
+private struct WhiteboardPaperBackground: View {
+    let style: PaperStyle
+    let isDark: Bool
+
+    var body: some View {
+        Canvas { context, size in
+            let bg = isDark ? Color(red: 0.085, green: 0.088, blue: 0.098) : Color(white: 0.995)
+            context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(bg))
+
+            guard style != .plain else { return }
+            let step: CGFloat = 28
+            let lineColor = isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.075)
+            let dotColor = isDark ? Color.white.opacity(0.16) : Color.black.opacity(0.16)
+
+            if style == .grid {
+                var path = Path()
+                var x: CGFloat = 0
+                while x <= size.width {
+                    path.move(to: CGPoint(x: x, y: 0))
+                    path.addLine(to: CGPoint(x: x, y: size.height))
+                    x += step
+                }
+                var y: CGFloat = 0
+                while y <= size.height {
+                    path.move(to: CGPoint(x: 0, y: y))
+                    path.addLine(to: CGPoint(x: size.width, y: y))
+                    y += step
+                }
+                context.stroke(path, with: .color(lineColor), lineWidth: 0.6)
+            } else if style == .dots {
+                var y: CGFloat = step / 2
+                while y < size.height {
+                    var x: CGFloat = step / 2
+                    while x < size.width {
+                        context.fill(
+                            Path(ellipseIn: CGRect(x: x - 1.2, y: y - 1.2, width: 2.4, height: 2.4)),
+                            with: .color(dotColor)
+                        )
+                        x += step
+                    }
+                    y += step
+                }
+            }
+        }
+    }
+}
+
+private struct WhiteboardPKCanvas: UIViewRepresentable {
+    @ObservedObject var controller: WhiteboardController
+    let allowFingerDrawing: Bool
+    let isDark: Bool
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(controller: controller)
+    }
+
+    func makeUIView(context: Context) -> PKCanvasView {
+        let canvas = PKCanvasView()
+        canvas.backgroundColor = .clear
+        canvas.isOpaque = false
+        canvas.drawingPolicy = allowFingerDrawing ? .anyInput : .pencilOnly
+        canvas.alwaysBounceVertical = false
+        canvas.alwaysBounceHorizontal = false
+        canvas.delegate = context.coordinator
+        canvas.overrideUserInterfaceStyle = isDark ? .dark : .light
+        canvas.drawing = controller.drawing
+        controller.canvasView = canvas
+
+        let picker = PKToolPicker()
+        context.coordinator.toolPicker = picker
+        picker.setVisible(true, forFirstResponder: canvas)
+        picker.addObserver(canvas)
+        DispatchQueue.main.async {
+            canvas.becomeFirstResponder()
+            controller.updateUndoState()
+        }
+        return canvas
+    }
+
+    func updateUIView(_ uiView: PKCanvasView, context: Context) {
+        let targetPolicy: PKCanvasViewDrawingPolicy = allowFingerDrawing ? .anyInput : .pencilOnly
+        if uiView.drawingPolicy != targetPolicy {
+            uiView.drawingPolicy = targetPolicy
+        }
+        let targetStyle: UIUserInterfaceStyle = isDark ? .dark : .light
+        if uiView.overrideUserInterfaceStyle != targetStyle {
+            uiView.overrideUserInterfaceStyle = targetStyle
+        }
+        if let picker = context.coordinator.toolPicker {
+            picker.setVisible(true, forFirstResponder: uiView)
+            if !uiView.isFirstResponder {
+                DispatchQueue.main.async {
+                    uiView.becomeFirstResponder()
+                }
+            }
+        }
+    }
+
+    static func dismantleUIView(_ uiView: PKCanvasView, coordinator: Coordinator) {
+        coordinator.toolPicker?.setVisible(false, forFirstResponder: uiView)
+        coordinator.toolPicker?.removeObserver(uiView)
+        uiView.resignFirstResponder()
+    }
+
+    final class Coordinator: NSObject, PKCanvasViewDelegate {
+        let controller: WhiteboardController
+        var toolPicker: PKToolPicker?
+
+        init(controller: WhiteboardController) {
+            self.controller = controller
+        }
+
+        func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
+            controller.drawing = canvasView.drawing
+            DispatchQueue.main.async {
+                self.controller.updateUndoState()
+            }
         }
     }
 }
