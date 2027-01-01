@@ -1021,6 +1021,79 @@ enum WebScripts {
         """
     }
 
+    /// スライドビューアのローダー (#loader-bg / #loader) がまだ表示されているか。
+    /// 表示中なら 'visible'、消えている／存在しないなら 'gone' を返す。
+    static let slideLoaderVisibleJS = """
+    (function() {
+        var el = document.getElementById('loader-bg') || document.getElementById('loader');
+        if (!el) return 'gone';
+        var cs = getComputedStyle(el);
+        if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) return 'gone';
+        return 'visible';
+    })()
+    """
+
+    /// ページジャンプ直後にページ先頭がアプリの上部バーに隠れないよう、
+    /// 縦スクロールを上部バー分だけ上へずらす（先頭がバーの下に出る位置にする）。
+    /// スクロール位置が既に先頭でこれ以上上にスクロールできない内側スクローラーの場合は、
+    /// 上部バー分の余白を一度だけ足して先頭をバーの下へ出す。
+    /// topInset はポイント単位（WebView 上では CSS px と等しい）。
+    static func ensurePageTopVisibleJS(topInset: CGFloat) -> String {
+        let inset = max(0, topInset)
+        return """
+        (function() {
+            var inset = \(inset);
+            if (!(inset > 0)) return 'no_inset';
+            function isDocScroller(el) {
+                return el === document.scrollingElement || el === document.documentElement || el === document.body;
+            }
+            function findVerticalScroller() {
+                var cands = document.querySelectorAll('div, main, section, #viewer, #contents, .viewer');
+                var best = null;
+                var bestOverflow = 0;
+                for (var i = 0; i < cands.length; i++) {
+                    var el = cands[i];
+                    var ov = el.scrollHeight - el.clientHeight;
+                    if (ov > 24 && el.clientHeight > 150 && ov > bestOverflow) {
+                        var style = getComputedStyle(el);
+                        if (style.overflowY === 'auto' || style.overflowY === 'scroll' || el === document.scrollingElement) {
+                            best = el;
+                            bestOverflow = ov;
+                        }
+                    }
+                }
+                if (best) return best;
+                if (document.scrollingElement && document.scrollingElement.scrollHeight - document.scrollingElement.clientHeight > 24) {
+                    return document.scrollingElement;
+                }
+                return document.scrollingElement;
+            }
+            var sc = findVerticalScroller();
+            if (!sc) return 'no_scroller';
+            if (sc.scrollTop > 0) {
+                var next = Math.max(0, sc.scrollTop - inset);
+                if (next !== sc.scrollTop) {
+                    sc.scrollTo({ top: next, behavior: 'auto' });
+                    return 'scrolled_up:' + next;
+                }
+                return 'already_top';
+            }
+            if (!isDocScroller(sc) && sc.getBoundingClientRect().top <= 1) {
+                if (!sc.dataset.svpTopPad) {
+                    sc.dataset.svpTopPad = '1';
+                    var cur = parseFloat(getComputedStyle(sc).paddingTop) || 0;
+                    if (cur < inset) {
+                        sc.style.paddingTop = inset + 'px';
+                        return 'padded:' + inset;
+                    }
+                }
+                return 'already_padded';
+            }
+            return 'ok';
+        })()
+        """
+    }
+
     static func jumpToPage(pageNumber: Int) -> String {
         return """
         (function() {
@@ -2123,6 +2196,38 @@ final class WebViewModel: ObservableObject {
         }
     }
 
+    /// フラグメントを除いて同じ文書か（スキーム・ホスト・ポート・パス・クエリが一致するか）。
+    private func isSameDocument(_ a: URL, _ b: URL) -> Bool {
+        guard let ca = URLComponents(url: a, resolvingAgainstBaseURL: false),
+              let cb = URLComponents(url: b, resolvingAgainstBaseURL: false) else { return false }
+        let qa = (ca.queryItems ?? []).map { "\($0.name)=\($0.value ?? "")" }.sorted()
+        let qb = (cb.queryItems ?? []).map { "\($0.name)=\($0.value ?? "")" }.sorted()
+        return ca.scheme == cb.scheme && ca.host == cb.host && ca.port == cb.port
+            && ca.path == cb.path && qa == qb
+    }
+
+    /// スライドビューアのローダーが消えないまま一定時間経過したら一度だけ再読み込みする。
+    /// 新しい遷移が始まるとトークンが進み、古いチェックは無効になる。
+    private var slideLoaderWatchdogToken = 0
+
+    private func startSlideLoaderWatchdog(for url: URL) {
+        slideLoaderWatchdogToken &+= 1
+        let token = slideLoaderWatchdogToken
+        let target = url.absoluteString
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8.0) { [weak self] in
+            guard let self = self, self.slideLoaderWatchdogToken == token else { return }
+            guard let view = self.currentView,
+                  view.url?.absoluteString == target,
+                  self.isSlideViewer else { return }
+            view.evaluateJavaScript(WebScripts.slideLoaderVisibleJS) { [weak self] result, _ in
+                guard let self = self, self.slideLoaderWatchdogToken == token else { return }
+                guard (result as? String) == "visible" else { return }
+                // ローダーが 8 秒経っても消えない: 一度だけ再読み込みする（無限ループ防止のため再予約はしない）
+                view.reload()
+            }
+        }
+    }
+
     func selectSearchHit(_ hit: ProblemSearchHit, preferPaper: Bool = false) {
         if preferPaper, hit.pageNum > 0 {
             jumpToPageNumber(hit.pageNum)
@@ -2135,11 +2240,27 @@ final class WebViewModel: ObservableObject {
             currentSlideTextbookPage = hit.pageNum
             lastResolvedSlideURL = hit.slideURL
             if hasPopup, let popup = currentView, popup !== webView {
-                popup.load(URLRequest(url: url))
+                if let currentURL = popup.url,
+                   isSameDocument(currentURL, url),
+                   currentURL.fragment != url.fragment {
+                    // フラグメントだけが違う同じ文書への移動: WKWebView.load は
+                    // 文書を再読み込みせず、ビューアの初期化（ローダー解除・
+                    // ページ描画）が走らないため、ハッシュを書き換えてから
+                    // 明示的に再読み込みしてビューアを初期化し直す。
+                    // 目次経由のようにビューア自身の遷移に任せる方法がなく、
+                    // 直接 URL を渡すこの経路でのみ再読み込みする。
+                    let frag = WebScripts.jsStringLiteral(url.fragment ?? "")
+                    popup.evaluateJavaScript("location.hash = \(frag);") { [weak popup] _, _ in
+                        popup?.reload()
+                    }
+                } else {
+                    popup.load(URLRequest(url: url))
+                }
             } else {
                 let escaped = hit.slideURL.replacingOccurrences(of: "'", with: "\\'")
                 webView?.evaluateJavaScript("window.open('\(escaped)', '_blank');", completionHandler: nil)
             }
+            startSlideLoaderWatchdog(for: url)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
                 self?.refreshSlideStatus()
             }
@@ -2182,7 +2303,19 @@ final class WebViewModel: ObservableObject {
                     self.webView?.evaluateJavaScript(WebScripts.verifyAndAlignPageJS(targetPage: page, allowStepAdvance: true)) { [weak self] _, _ in
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { [weak self] in
                             guard let self = self, self.jumpRequestToken == token else { return }
-                            self.webView?.evaluateJavaScript(WebScripts.verifyAndAlignPageJS(targetPage: page, allowStepAdvance: false), completionHandler: nil)
+                            self.webView?.evaluateJavaScript(WebScripts.verifyAndAlignPageJS(targetPage: page, allowStepAdvance: false)) { [weak self] _, _ in
+                                guard let self = self, self.jumpRequestToken == token else { return }
+                                // ページ先頭がアプリの上部バーに隠れないよう、上部バー分だけ
+                                // 縦スクロールを上へずらす。横方向のページ合わせは触らない。
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                                    guard let self = self, self.jumpRequestToken == token else { return }
+                                    let topInset = self.webView?.scrollView.contentInset.top ?? 0
+                                    self.webView?.evaluateJavaScript(
+                                        WebScripts.ensurePageTopVisibleJS(topInset: topInset),
+                                        completionHandler: nil
+                                    )
+                                }
+                            }
                         }
                     }
                 }
