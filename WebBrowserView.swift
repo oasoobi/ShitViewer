@@ -1145,10 +1145,18 @@ enum WebScripts {
 
     static let scrapeBookshelfJS = """
     (function() {
+        var href = (location.href || '').toLowerCase();
+        var hasPasswordInput = !!document.querySelector('input[type="password"]');
+        var isLoginLikeURL = /\\/(login|signin|sign_in|auth|sso|oauth|logout)(\\b|\\/|\\?|$)/.test(href)
+            || href.indexOf('accounts.google.') !== -1
+            || href.indexOf('login.microsoftonline.') !== -1;
+        if (hasPasswordInput || isLoginLikeURL) {
+            return JSON.stringify({ isBookshelf: false, forceClear: true });
+        }
         var filterWrap = document.getElementById('filter_sub');
         var cards = document.querySelectorAll('.book_textbook');
         if (!filterWrap && (!cards || cards.length === 0)) {
-            return JSON.stringify({ isBookshelf: false });
+            return JSON.stringify({ isBookshelf: false, forceClear: false });
         }
         var filters = [];
         var fBtns = filterWrap ? filterWrap.querySelectorAll('button.menu_style') : [];
@@ -2001,8 +2009,30 @@ final class WebViewModel: ObservableObject {
         }
     }
 
-    private func isBookshelfURL(_ rawURL: String) -> Bool {
+    func isBookshelfURL(_ rawURL: String) -> Bool {
         rawURL.lowercased().contains("bookshelf") || rawURL == WebViewModel.homeURLString
+    }
+
+    func isLoginPageURL(_ rawURL: String) -> Bool {
+        let lower = rawURL.lowercased()
+        if AppConfig.loginPagePathKeywords.contains(where: { !$0.isEmpty && lower.contains($0.lowercased()) }) {
+            return true
+        }
+        let patterns = ["/login", "/signin", "/sign_in", "/auth/", "/sso/", "/oauth", "/logout", "accounts.google.", "login.microsoftonline."]
+        return patterns.contains(where: { lower.contains($0) })
+    }
+
+    func clearBookshelfOverlay() {
+        bookshelfRefreshGeneration += 1
+        if isBookshelfPage {
+            isBookshelfPage = false
+        }
+        if showWebBookshelfFallback {
+            showWebBookshelfFallback = false
+        }
+        if !bookshelfBooks.isEmpty {
+            bookshelfBooks = []
+        }
     }
 
     // MARK: ネイティブ本棚連携（認証済み DOM をそのまま SwiftUI 化）
@@ -2037,6 +2067,13 @@ final class WebViewModel: ObservableObject {
             completion?(false)
             return
         }
+        if let activeURL = view.url?.absoluteString, isLoginPageURL(activeURL) {
+            DispatchQueue.main.async {
+                self.clearBookshelfOverlay()
+                completion?(false)
+            }
+            return
+        }
         view.evaluateJavaScript(WebScripts.scrapeBookshelfJS) { [weak self] result, _ in
             guard let self = self, let jsonStr = result as? String,
                   let data = jsonStr.data(using: .utf8),
@@ -2045,18 +2082,24 @@ final class WebViewModel: ObservableObject {
                 return
             }
             let isShelf = obj["isBookshelf"] as? Bool ?? false
+            let forceClear = obj["forceClear"] as? Bool ?? false
+            let rawBooks = obj["books"] as? [[String: Any]] ?? []
             DispatchQueue.main.async {
+                if forceClear {
+                    self.clearBookshelfOverlay()
+                    completion?(false)
+                    return
+                }
                 if !isShelf {
                     // 遷移途中のフレームや bfcache 復帰直後で一瞬 false になっても即座に一覧を消さない
                     if allowClearIfEmpty {
-                        if self.isBookshelfPage {
-                            self.isBookshelfPage = false
-                            self.showWebBookshelfFallback = false
-                        }
-                        if !self.bookshelfBooks.isEmpty {
-                            self.bookshelfBooks = []
-                        }
+                        self.clearBookshelfOverlay()
                     }
+                    completion?(false)
+                    return
+                }
+                // カードが 0 件なら未ログインやモーダル表示中の可能性が高いため、勝手に本棚を被せない
+                if rawBooks.isEmpty && !self.isBookshelfPage {
                     completion?(false)
                     return
                 }
@@ -2071,7 +2114,6 @@ final class WebViewModel: ObservableObject {
                 if !parsedFilters.isEmpty && self.bookshelfFilters != parsedFilters {
                     self.bookshelfFilters = parsedFilters
                 }
-                let rawBooks = obj["books"] as? [[String: Any]] ?? []
                 let parsedBooks: [BookshelfBookItem] = rawBooks.compactMap { dict in
                     guard let id = dict["id"] as? Int, let title = dict["title"] as? String else { return nil }
                     return BookshelfBookItem(id: id, title: title, imageURL: dict["imageURL"] as? String ?? "")
@@ -2679,13 +2721,10 @@ struct StudyWebView: UIViewRepresentable {
                 if model.isBookViewer != isBook {
                     model.isBookViewer = isBook
                 }
-                if isSlide || isBook {
-                    if model.isBookshelfPage {
-                        model.isBookshelfPage = false
-                        model.showWebBookshelfFallback = false
-                    }
+                if isSlide || isBook || model.isLoginPageURL(urlString) {
+                    model.clearBookshelfOverlay()
                 } else {
-                    model.scheduleBookshelfRefresh()
+                    model.scheduleBookshelfRefresh(allowClearIfEmpty: !model.isBookshelfURL(urlString))
                 }
                 if model.isSlideViewer != isSlide {
                     model.isSlideViewer = isSlide

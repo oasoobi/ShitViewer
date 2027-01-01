@@ -178,6 +178,15 @@ struct NativeBookshelfView: View {
                 }
                 .font(.subheadline.weight(.semibold))
                 .svpGlassProminentButton(tint: accentBlue)
+
+                Button("Web 画面を開く（ログイン）") {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        webModel.showWebBookshelfFallback = true
+                    }
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundColor(.secondary)
+                .padding(.top, 4)
             }
         }
         .frame(maxWidth: .infinity)
