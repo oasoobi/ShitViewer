@@ -260,6 +260,27 @@ final class NoteCanvasHostView: UIView {
     let underlayView = UIView()
     let pdfContainerView = UIView()
     let screenshotView = UIImageView()
+    private let deskOverlayView = UIView()
+    private let deskMaskLayer = CAShapeLayer()
+    private let paperBorderLayer = CAShapeLayer()
+
+    var fixedPaperSize: CGSize? = nil {
+        didSet {
+            if oldValue != fixedPaperSize {
+                hasInitializedFixedZoom = false
+                applyTheme()
+                applyContentSizeAndUnderlay(forcePattern: true)
+            }
+        }
+    }
+    var preferredTopInset: CGFloat = 0 {
+        didSet {
+            if abs(oldValue - preferredTopInset) > 0.5 && fixedPaperSize != nil {
+                centerFixedPaper()
+            }
+        }
+    }
+    private var hasInitializedFixedZoom = false
 
     private var lastPatternScale: CGFloat = 1.0
     private var lastBaseWidth: CGFloat = 0
@@ -385,12 +406,30 @@ final class NoteCanvasHostView: UIView {
         let style: UIUserInterfaceStyle = isDarkPaper ? .dark : .light
         overrideUserInterfaceStyle = style
         canvasView.overrideUserInterfaceStyle = style
-        let base: UIColor = isDarkPaper
+        let deskColor: UIColor = isDarkPaper
+            ? UIColor(white: 0.08, alpha: 1)
+            : UIColor(white: 0.90, alpha: 1)
+        let paperBase: UIColor = isDarkPaper
             ? UIColor(red: 0.078, green: 0.082, blue: 0.090, alpha: 1)
             : .white
-        backgroundColor = base
+        backgroundColor = (fixedPaperSize != nil) ? deskColor : paperBase
+        deskOverlayView.isHidden = (fixedPaperSize == nil)
+        deskMaskLayer.fillColor = deskColor.cgColor
+        paperBorderLayer.strokeColor = (isDarkPaper ? UIColor.white.withAlphaComponent(0.18) : UIColor.black.withAlphaComponent(0.14)).cgColor
         canvasView.backgroundColor = .clear
         updatePattern(force: true)
+        if fixedPaperSize != nil {
+            underlayView.layer.cornerRadius = 4
+            underlayView.layer.masksToBounds = true
+            underlayView.layer.shadowColor = UIColor.black.cgColor
+            underlayView.layer.shadowOpacity = isDarkPaper ? 0.35 : 0.14
+            underlayView.layer.shadowRadius = 10
+            underlayView.layer.shadowOffset = CGSize(width: 0, height: 3)
+        } else {
+            underlayView.layer.cornerRadius = 0
+            underlayView.layer.masksToBounds = false
+            underlayView.layer.shadowOpacity = 0
+        }
         screenshotView.layer.borderColor = (isDarkPaper ? UIColor(white: 0.28, alpha: 1) : UIColor(white: 0.82, alpha: 1)).cgColor
         let pageBorder = (isDarkPaper ? UIColor(white: 0.28, alpha: 1) : UIColor(white: 0.84, alpha: 1)).cgColor
         for iv in pdfPageViews.values {
@@ -435,6 +474,16 @@ final class NoteCanvasHostView: UIView {
         screenshotView.isHidden = true
         underlayView.addSubview(screenshotView)
 
+        deskOverlayView.isUserInteractionEnabled = false
+        deskOverlayView.backgroundColor = .clear
+        deskOverlayView.isHidden = true
+        deskMaskLayer.fillRule = .evenOdd
+        deskOverlayView.layer.addSublayer(deskMaskLayer)
+        paperBorderLayer.fillColor = UIColor.clear.cgColor
+        paperBorderLayer.lineWidth = 0.75
+        deskOverlayView.layer.addSublayer(paperBorderLayer)
+        addSubview(deskOverlayView)
+
         transformOverlay.isHidden = true
         transformOverlay.isUserInteractionEnabled = false
         transformOverlay.canvasView = canvasView
@@ -451,6 +500,9 @@ final class NoteCanvasHostView: UIView {
         super.layoutSubviews()
         if canvasView.frame != bounds {
             canvasView.frame = bounds
+        }
+        if deskOverlayView.frame != bounds {
+            deskOverlayView.frame = bounds
         }
         if transformOverlay.frame != bounds {
             transformOverlay.frame = bounds
@@ -521,6 +573,37 @@ final class NoteCanvasHostView: UIView {
 
     private func applyContentSizeAndUnderlay(forcePattern: Bool) {
         guard bounds.width > 20 else { return }
+        if let sheet = fixedPaperSize {
+            let padX: CGFloat = 20
+            let padTop: CGFloat = max(preferredTopInset, 0) + 16
+            let padBottom: CGFloat = 24
+            let availW = max(bounds.width - padX * 2, 80)
+            let availH = max(bounds.height - padTop - padBottom, 80)
+            let fitZoom = max(min(availW / sheet.width, availH / sheet.height), 0.15)
+            let minZoom = fitZoom * 0.85
+            let maxZoom = fitZoom * 5.0
+            if abs(canvasView.minimumZoomScale - minZoom) > 0.002 {
+                canvasView.minimumZoomScale = minZoom
+            }
+            if abs(canvasView.maximumZoomScale - maxZoom) > 0.01 {
+                canvasView.maximumZoomScale = maxZoom
+            }
+            if !hasInitializedFixedZoom {
+                hasInitializedFixedZoom = true
+                canvasView.zoomScale = fitZoom
+            }
+            let z = max(canvasView.zoomScale, minZoom)
+            let target = CGSize(width: sheet.width * z, height: sheet.height * z)
+            if abs(canvasView.contentSize.width - target.width) > 0.5 || abs(canvasView.contentSize.height - target.height) > 0.5 {
+                canvasView.contentSize = target
+            }
+            canvasView.alwaysBounceVertical = true
+            canvasView.alwaysBounceHorizontal = true
+            centerFixedPaper()
+            syncUnderlayLayout(forcePattern: forcePattern)
+            return
+        }
+
         let baseWidth = effectiveBaseWidth()
         rebuildPDFPageRectsIfNeeded(baseWidth: baseWidth)
 
@@ -567,7 +650,58 @@ final class NoteCanvasHostView: UIView {
         syncUnderlayLayout(forcePattern: forcePattern)
     }
 
+    func centerFixedPaper() {
+        guard let sheet = fixedPaperSize, bounds.width > 20 else { return }
+        let z = max(canvasView.zoomScale, 0.15)
+        let contentW = sheet.width * z
+        let contentH = sheet.height * z
+        let topBar = max(preferredTopInset, 0)
+        let padX: CGFloat = 16
+        let padBottom: CGFloat = 16
+        let availH = max(bounds.height - topBar - padBottom, 60)
+
+        let insetH = max((bounds.width - contentW) / 2, padX)
+        let insetTop = topBar + max((availH - contentH) / 2, 14)
+        let insetBottom = max((availH - contentH) / 2, 14) + padBottom
+        let targetInset = UIEdgeInsets(top: insetTop, left: insetH, bottom: insetBottom, right: insetH)
+        if abs(canvasView.contentInset.top - targetInset.top) > 0.5 ||
+            abs(canvasView.contentInset.left - targetInset.left) > 0.5 ||
+            abs(canvasView.contentInset.bottom - targetInset.bottom) > 0.5 {
+            canvasView.contentInset = targetInset
+        }
+        updateDeskOverlay()
+    }
+
+    func updateDeskOverlay() {
+        guard let sheet = fixedPaperSize, bounds.width > 20 else {
+            deskOverlayView.isHidden = true
+            return
+        }
+        deskOverlayView.isHidden = false
+        let z = max(canvasView.zoomScale, 0.15)
+        let paperFrameInCanvas = CGRect(x: 0, y: 0, width: sheet.width * z, height: sheet.height * z)
+        let paperInHost = canvasView.convert(paperFrameInCanvas, to: self)
+
+        let outerPath = UIBezierPath(rect: bounds)
+        let holePath = UIBezierPath(roundedRect: paperInHost, cornerRadius: 4)
+        outerPath.append(holePath)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        deskMaskLayer.frame = bounds
+        deskMaskLayer.path = outerPath.cgPath
+        paperBorderLayer.frame = bounds
+        paperBorderLayer.path = holePath.cgPath
+        CATransaction.commit()
+        bringSubviewToFront(deskOverlayView)
+        bringSubviewToFront(transformOverlay)
+    }
+
     func ensureContentCoversViewportAfterZoom(forcePattern: Bool) {
+        if fixedPaperSize != nil {
+            centerFixedPaper()
+            syncUnderlayLayout(forcePattern: forcePattern)
+            return
+        }
         let z = max(canvasView.zoomScale, 0.2)
         let baseWidth = effectiveBaseWidth()
         let pdfMinHeight: CGFloat = (pdfDocument != nil) ? pdfTotalBaseHeight : 0
@@ -582,6 +716,20 @@ final class NoteCanvasHostView: UIView {
     }
 
     func syncUnderlayLayout(forcePattern: Bool) {
+        if let sheet = fixedPaperSize {
+            let z = max(canvasView.zoomScale, 0.15)
+            let frame = CGRect(x: 0, y: 0, width: sheet.width * z, height: sheet.height * z)
+            if underlayView.frame != frame {
+                underlayView.frame = frame
+            }
+            if pdfContainerView.frame != underlayView.bounds {
+                pdfContainerView.frame = underlayView.bounds
+            }
+            canvasView.sendSubviewToBack(underlayView)
+            updatePattern(force: forcePattern)
+            updateDeskOverlay()
+            return
+        }
         let z = max(canvasView.zoomScale, 0.2)
         let baseWidth = effectiveBaseWidth()
         rebuildPDFPageRectsIfNeeded(baseWidth: baseWidth)
@@ -1575,6 +1723,7 @@ struct NoteCanvasRepresentable: UIViewRepresentable {
     let paperStyle: PaperStyle
     let isDarkPaper: Bool
     let canvasHeight: CGFloat
+    var fixedPaperSize: CGSize? = nil
     let screenshot: UIImage?
     let pdfDocument: PDFDocument?
     let pdfDisplayMode: PDFDisplayMode
@@ -1604,6 +1753,8 @@ struct NoteCanvasRepresentable: UIViewRepresentable {
         canvas.delegate = context.coordinator
 
         host.paperStyle = paperStyle
+        host.preferredTopInset = topContentInset
+        host.fixedPaperSize = fixedPaperSize
         host.screenshot = screenshot
         host.pdfDisplayMode = pdfDisplayMode
         host.pdfCurrentPage = pdfCurrentPage
@@ -1680,13 +1831,21 @@ struct NoteCanvasRepresentable: UIViewRepresentable {
         if host.canvasHeight != canvasHeight {
             host.canvasHeight = canvasHeight
         }
-        let targetInset = UIEdgeInsets(top: topContentInset, left: 0, bottom: 0, right: 0)
-        if host.canvasView.contentInset != targetInset {
-            let wasAtTop = host.canvasView.contentOffset.y <= -host.canvasView.contentInset.top + 2
-            host.canvasView.contentInset = targetInset
-            host.canvasView.scrollIndicatorInsets = targetInset
-            if wasAtTop {
-                host.canvasView.contentOffset = CGPoint(x: host.canvasView.contentOffset.x, y: -targetInset.top)
+        if abs(host.preferredTopInset - topContentInset) > 0.5 {
+            host.preferredTopInset = topContentInset
+        }
+        if host.fixedPaperSize != fixedPaperSize {
+            host.fixedPaperSize = fixedPaperSize
+        }
+        if fixedPaperSize == nil {
+            let targetInset = UIEdgeInsets(top: topContentInset, left: 0, bottom: 0, right: 0)
+            if host.canvasView.contentInset != targetInset {
+                let wasAtTop = host.canvasView.contentOffset.y <= -host.canvasView.contentInset.top + 2
+                host.canvasView.contentInset = targetInset
+                host.canvasView.scrollIndicatorInsets = targetInset
+                if wasAtTop {
+                    host.canvasView.contentOffset = CGPoint(x: host.canvasView.contentOffset.x, y: -targetInset.top)
+                }
             }
         }
         #if compiler(>=6.2)
@@ -1756,12 +1915,17 @@ struct NoteCanvasRepresentable: UIViewRepresentable {
         }
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
-            if hostView?.pdfDocument != nil && hostView?.pdfDisplayMode == .continuous {
+            if hostView?.fixedPaperSize != nil {
+                hostView?.updateDeskOverlay()
+            } else if hostView?.pdfDocument != nil && hostView?.pdfDisplayMode == .continuous {
                 hostView?.syncUnderlayLayout(forcePattern: false)
             }
         }
 
         func scrollViewDidZoom(_ scrollView: UIScrollView) {
+            if hostView?.fixedPaperSize != nil {
+                hostView?.centerFixedPaper()
+            }
             hostView?.syncUnderlayLayout(forcePattern: false)
         }
 

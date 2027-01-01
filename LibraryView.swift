@@ -612,6 +612,7 @@ struct LibraryView: View {
     @State private var newLooseLeafTitle: String = ""
     @State private var newLooseLeafStyle: PaperStyle = .grid
     @State private var newLooseLeafSize: LooseLeafPaperSize = .a4
+    @State private var newLooseLeafLandscape: Bool = false
 
     @State private var showNewFolderAlert = false
     @State private var newFolderName: String = ""
@@ -1090,7 +1091,16 @@ struct LibraryView: View {
                     } footer: {
                         Text(newLooseLeafSize == .unlimited
                             ? "通常のノートと同じく、縦方向へ自由に書き広げられます。"
-                            : "\(newLooseLeafSize.title) の用紙枠内だけに描けるように固定されます。")
+                            : "\(newLooseLeafSize.title)（\(newLooseLeafLandscape ? "横" : "縦")）の用紙枠内だけに描けるように固定されます。")
+                    }
+                    if newLooseLeafSize != .unlimited {
+                        Section("向き") {
+                            Picker("向き", selection: $newLooseLeafLandscape) {
+                                Text("縦").tag(false)
+                                Text("横").tag(true)
+                            }
+                            .pickerStyle(.segmented)
+                        }
                     }
                     Section("罫線") {
                         Picker("罫線", selection: $newLooseLeafStyle) {
@@ -1115,6 +1125,7 @@ struct LibraryView: View {
                                 title: newLooseLeafTitle,
                                 paperStyle: newLooseLeafStyle,
                                 paperSize: newLooseLeafSize,
+                                isLandscape: newLooseLeafLandscape,
                                 folderID: currentFolderID
                             )
                             showNewLooseLeafSheet = false

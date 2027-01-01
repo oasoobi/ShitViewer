@@ -265,6 +265,13 @@ struct NoteItem: Identifiable, Codable, Equatable {
     var isStandaloneLooseLeaf: Bool?
     /// ルーズリーフの用紙サイズ制限（nil = 無制限）
     var paperSize: LooseLeafPaperSize?
+    /// ルーズリーフが横向きかどうか（nil / false = 縦向き）
+    var isLandscapePaper: Bool?
+
+    func paperSheetPointSize() -> CGSize? {
+        guard let base = paperSize?.aspectSize else { return nil }
+        return (isLandscapePaper == true) ? CGSize(width: base.height, height: base.width) : base
+    }
 
     var hasPDF: Bool {
         pdfFileName != nil && pdfPageCount > 0
@@ -296,7 +303,8 @@ struct NoteItem: Identifiable, Codable, Equatable {
         isPinned: Bool = false,
         coverColorHex: String? = nil,
         isStandaloneLooseLeaf: Bool? = nil,
-        paperSize: LooseLeafPaperSize? = nil
+        paperSize: LooseLeafPaperSize? = nil,
+        isLandscapePaper: Bool? = nil
     ) {
         self.id = id
         self.title = title
@@ -320,6 +328,7 @@ struct NoteItem: Identifiable, Codable, Equatable {
         self.coverColorHex = coverColorHex
         self.isStandaloneLooseLeaf = isStandaloneLooseLeaf
         self.paperSize = paperSize
+        self.isLandscapePaper = isLandscapePaper
     }
 
     init(from decoder: Decoder) throws {
@@ -346,6 +355,7 @@ struct NoteItem: Identifiable, Codable, Equatable {
         coverColorHex = try c.decodeIfPresent(String.self, forKey: .coverColorHex)
         isStandaloneLooseLeaf = try c.decodeIfPresent(Bool.self, forKey: .isStandaloneLooseLeaf)
         paperSize = try c.decodeIfPresent(LooseLeafPaperSize.self, forKey: .paperSize)
+        isLandscapePaper = try c.decodeIfPresent(Bool.self, forKey: .isLandscapePaper)
     }
 }
 
@@ -453,6 +463,7 @@ final class NoteStore: ObservableObject {
         title: String? = nil,
         paperStyle: PaperStyle = .grid,
         paperSize: LooseLeafPaperSize = .a4,
+        isLandscape: Bool = false,
         folderID: UUID? = nil
     ) -> UUID {
         flush()
@@ -466,13 +477,18 @@ final class NoteStore: ObservableObject {
             }
             name = "ルーズリーフ \(idx)"
         }
+        let targetH: CGFloat = {
+            guard let base = paperSize.aspectSize else { return NoteItem.defaultCanvasHeight }
+            return isLandscape ? base.width : base.height
+        }()
         let note = NoteItem(
             title: name,
             paperStyle: paperStyle,
-            canvasHeight: paperSize.aspectSize?.height ?? NoteItem.defaultCanvasHeight,
+            canvasHeight: targetH,
             folderID: folderID,
             isStandaloneLooseLeaf: true,
-            paperSize: paperSize
+            paperSize: paperSize,
+            isLandscapePaper: isLandscape
         )
         notes.append(note)
         splitDrawings[note.id] = PKDrawing()
@@ -519,6 +535,19 @@ final class NoteStore: ObservableObject {
         notes[index].updatedAt = Date()
         dirtyIndex = true
         saveIndexNow()
+    }
+
+    func setPaperOrientation(_ isLandscape: Bool, for id: UUID) {
+        guard let index = notes.firstIndex(where: { $0.id == id }) else { return }
+        guard (notes[index].isLandscapePaper ?? false) != isLandscape else { return }
+        notes[index].isLandscapePaper = isLandscape
+        if let base = notes[index].paperSize?.aspectSize {
+            notes[index].canvasHeight = isLandscape ? base.width : base.height
+        }
+        notes[index].updatedAt = Date()
+        dirtyIndex = true
+        saveIndexNow()
+        invalidateThumbnail(for: id)
     }
 
     func scratchpad(for sourceID: UUID, assignmentItemID: UUID? = nil) -> NoteItem? {

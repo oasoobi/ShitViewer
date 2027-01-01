@@ -726,8 +726,10 @@ struct ContentView: View {
                             // 4: ノート切替
                             noteSwitcher
 
-                            // 5: モード切替
-                            modeSwitcher
+                            // 5: モード切替（単体ルーズリーフ中は不要なので非表示）
+                            if store.selectedNote?.isStandaloneLooseLeaf != true {
+                                modeSwitcher
+                            }
                         }
                     }
                     .padding(.horizontal, 12)
@@ -859,15 +861,29 @@ struct ContentView: View {
                     } label: {
                         Label("罫線（\(store.selectedNote?.paperStyle.title ?? "方眼")）", systemImage: "squareshape.split.3x3")
                     }
-                    Button {
-                        swapSplitSides.toggle()
-                    } label: {
-                        Label(swapSplitSides ? "問題左 / ノート右にする" : "ノート左 / 問題右にする", systemImage: "arrow.left.arrow.right")
+                    if let cur = store.selectedNote, cur.paperSize != nil && cur.paperSize != .unlimited {
+                        Button {
+                            store.setPaperOrientation(!(cur.isLandscapePaper ?? false), for: cur.id)
+                        } label: {
+                            Label(
+                                (cur.isLandscapePaper == true) ? "縦向きにする（\(cur.paperSize?.title ?? "")）" : "横向きにする（\(cur.paperSize?.title ?? "")）",
+                                systemImage: "rectangle.landscape.rotate"
+                            )
+                        }
                     }
-                    Button {
-                        addCanvasSpace()
-                    } label: {
-                        Label("余白を +600 伸ばす", systemImage: "arrow.down.to.line")
+                    if store.selectedNote?.isStandaloneLooseLeaf != true {
+                        Button {
+                            swapSplitSides.toggle()
+                        } label: {
+                            Label(swapSplitSides ? "問題左 / ノート右にする" : "ノート左 / 問題右にする", systemImage: "arrow.left.arrow.right")
+                        }
+                    }
+                    if store.selectedNote?.paperSheetPointSize() == nil {
+                        Button {
+                            addCanvasSpace()
+                        } label: {
+                            Label("余白を +600 伸ばす", systemImage: "arrow.down.to.line")
+                        }
                     }
                     Button {
                         showPDFImporter = true
@@ -1346,55 +1362,23 @@ struct ContentView: View {
                     let showBottomNoteBar = hasPDF || hasReturnTarget
                     let noteBottomBarHeight: CGFloat = showBottomNoteBar ? (62 + bottomInset) : 0
                     let adjustedNoteFrame = noteFrame
-                    let restrictedSheet: CGRect? = {
-                        guard !hasPDF, let ratioSize = note.paperSize?.aspectSize else { return nil }
-                        let topPad: CGFloat = (noteFrame.minY <= 1 ? topToolbarHeight : 0) + 14
-                        let bottomPad: CGFloat = noteBottomBarHeight + 18
-                        let sidePad: CGFloat = 18
-                        let availW = max(adjustedNoteFrame.width - sidePad * 2, 120)
-                        let availH = max(adjustedNoteFrame.height - topPad - bottomPad, 120)
-                        let scale = min(availW / ratioSize.width, availH / ratioSize.height)
-                        let sheetW = max(floor(ratioSize.width * scale), 100)
-                        let sheetH = max(floor(ratioSize.height * scale), 100)
-                        let sheetX = adjustedNoteFrame.minX + (adjustedNoteFrame.width - sheetW) / 2
-                        let sheetY = adjustedNoteFrame.minY + topPad + (availH - sheetH) / 2
-                        return CGRect(x: sheetX, y: sheetY, width: sheetW, height: sheetH)
-                    }()
-                    let canvasRect = restrictedSheet ?? adjustedNoteFrame
-                    let canvasIdentity = "\(note.id.uuidString)-\(note.pdfDisplayMode.rawValue)-\(note.pdfDisplayMode == .paged ? note.pdfCurrentPage : -1)-\(note.paperSize?.rawValue ?? "u")"
-
-                    if restrictedSheet != nil {
-                        (effectiveIsDark ? Color(white: 0.08) : Color(white: 0.91))
-                            .frame(width: max(adjustedNoteFrame.width, 1), height: max(adjustedNoteFrame.height, 1))
-                            .position(x: adjustedNoteFrame.midX, y: adjustedNoteFrame.midY)
-                            .overlay(alignment: .bottomTrailing) {
-                                if let sizeLabel = note.paperSize?.title {
-                                    Text(sizeLabel)
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundColor(.secondary)
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 3)
-                                        .background(.ultraThinMaterial, in: Capsule())
-                                        .padding(.trailing, 12)
-                                        .padding(.bottom, noteBottomBarHeight + 10)
-                                }
-                            }
-                            .allowsHitTesting(false)
-                    }
+                    let sheetPointSize = hasPDF ? nil : note.paperSheetPointSize()
+                    let canvasIdentity = "\(note.id.uuidString)-\(note.pdfDisplayMode.rawValue)-\(note.pdfDisplayMode == .paged ? note.pdfCurrentPage : -1)-\(note.paperSize?.rawValue ?? "u")-\(note.isLandscapePaper == true ? "L" : "P")"
 
                     NoteCanvasRepresentable(
                         noteID: note.id,
                         initialDrawing: store.activeNoteDrawing(for: note),
                         paperStyle: note.paperStyle,
                         isDarkPaper: effectiveIsDark && !note.hasPDF,
-                        canvasHeight: restrictedSheet?.height ?? note.canvasHeight,
+                        canvasHeight: sheetPointSize?.height ?? note.canvasHeight,
+                        fixedPaperSize: sheetPointSize,
                         screenshot: store.screenshots[note.id],
                         pdfDocument: store.pdfDocuments[note.id],
                         pdfDisplayMode: note.pdfDisplayMode,
                         pdfCurrentPage: note.pdfCurrentPage,
                         pdfCanonicalWidth: note.pdfCanonicalWidth,
                         drawingPolicy: currentDrawingPolicy,
-                        topContentInset: (restrictedSheet == nil && noteFrame.minY <= 1) ? topToolbarHeight : 0,
+                        topContentInset: noteFrame.minY <= 1 ? topToolbarHeight : 0,
                         isTransformMode: isTransformMode,
                         pasteRequestToken: pasteRequestToken,
                         controller: splitCanvas,
@@ -1412,14 +1396,21 @@ struct ContentView: View {
                         }
                     )
                     .id(canvasIdentity)
-                    .frame(width: max(canvasRect.width, 1), height: max(canvasRect.height, 1))
-                    .clipShape(RoundedRectangle(cornerRadius: restrictedSheet != nil ? 4 : 0, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: restrictedSheet != nil ? 4 : 0, style: .continuous)
-                            .stroke(effectiveIsDark ? Color.white.opacity(0.14) : Color.black.opacity(0.12), lineWidth: restrictedSheet != nil ? 0.75 : 0)
-                    )
-                    .shadow(color: .black.opacity(restrictedSheet != nil ? (effectiveIsDark ? 0.35 : 0.14) : 0), radius: restrictedSheet != nil ? 12 : 0, x: 0, y: restrictedSheet != nil ? 4 : 0)
-                    .position(x: canvasRect.midX, y: canvasRect.midY)
+                    .frame(width: max(adjustedNoteFrame.width, 1), height: max(adjustedNoteFrame.height, 1))
+                    .position(x: adjustedNoteFrame.midX, y: adjustedNoteFrame.midY)
+                    .overlay(alignment: .bottomTrailing) {
+                        if let sz = note.paperSize, sz != .unlimited {
+                            Text("\(sz.title) \((note.isLandscapePaper == true) ? "横" : "縦")")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundColor(.secondary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(.ultraThinMaterial, in: Capsule())
+                                .padding(.trailing, 12)
+                                .padding(.bottom, noteBottomBarHeight + 10)
+                                .allowsHitTesting(false)
+                        }
+                    }
                     .onChange(of: canvasIdentity) { _ in
                         if pendingPasteAfterSwitch {
                             pendingPasteAfterSwitch = false
