@@ -2301,7 +2301,7 @@ final class WebViewModel: ObservableObject {
         guard let mainURL = webView?.url else { return false }
         let mainStr = mainURL.absoluteString
         guard AppConfig.studyPagePathKeywords.contains(where: { !$0.isEmpty && mainStr.contains($0) }) else { return false }
-        guard let popupURL = currentView?.url, popupURL !== mainURL else { return true }
+        guard let popupURL = currentView?.url, popupURL != mainURL else { return true }
         let mainID = URLComponents(url: mainURL, resolvingAgainstBaseURL: false)?
             .queryItems?.first(where: { $0.name == "id" })?.value ?? ""
         let popupID = URLComponents(url: popupURL, resolvingAgainstBaseURL: false)?
