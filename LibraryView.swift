@@ -713,6 +713,7 @@ struct LibraryView: View {
     // ドラッグ＆ドロップ・フォルダ開閉アニメーション状態
     @State private var draggingNoteID: UUID? = nil
     @State private var dropTargetFolderID: UUID? = nil
+    @State private var dropTargetNoteID: UUID? = nil
     @State private var dropTargetRoot: Bool = false
     @State private var dropTargetFavorites: Bool = false
     @State private var openingFolderID: UUID? = nil
@@ -879,6 +880,73 @@ struct LibraryView: View {
                     return true
                 }
                 return handlePinDrop(providers)
+            }
+        )
+    }
+
+    private func canMergeDrag(target: NoteItem) -> Bool {
+        guard target.isBinder || (target.isStandaloneLooseLeaf == true && !target.hasPDF && target.returnNoteID == nil) else {
+            return false
+        }
+        guard let draggedID = draggingNoteID, draggedID != target.id else {
+            return true
+        }
+        guard let dragged = store.notes.first(where: { $0.id == draggedID }) else { return false }
+        return !dragged.isBinder && !dragged.hasPDF && dragged.returnNoteID == nil
+    }
+
+    private func handleNoteMergeDrop(providers: [NSItemProvider], target: NoteItem) -> Bool {
+        func applyMerge(_ draggedID: UUID) {
+            guard draggedID != target.id,
+                  let dragged = store.notes.first(where: { $0.id == draggedID }),
+                  !dragged.isBinder, !dragged.hasPDF, dragged.returnNoteID == nil else { return }
+            withAnimation(.easeOut(duration: 0.22)) {
+                if target.isBinder {
+                    store.attachSheets([draggedID], to: target.id)
+                } else if target.isStandaloneLooseLeaf == true && !target.hasPDF && target.returnNoteID == nil {
+                    _ = store.createBinder(
+                        sheetIDs: [target.id, draggedID],
+                        folderID: target.folderID ?? currentFolderID
+                    )
+                }
+            }
+        }
+        if let id = draggingNoteID {
+            applyMerge(id)
+            return true
+        }
+        guard let provider = providers.first(where: { $0.canLoadObject(ofClass: NSString.self) }) else {
+            return false
+        }
+        provider.loadObject(ofClass: NSString.self) { object, _ in
+            guard let raw = object as? String,
+                  let id = UUID(uuidString: raw.trimmingCharacters(in: .whitespacesAndNewlines)) else { return }
+            DispatchQueue.main.async {
+                applyMerge(id)
+            }
+        }
+        return true
+    }
+
+    private func makeNoteMergeDropDelegate(target: NoteItem) -> LibraryNoteDropDelegate {
+        let acceptsTarget = target.isBinder || (target.isStandaloneLooseLeaf == true && !target.hasPDF && target.returnNoteID == nil)
+        guard acceptsTarget else { return LibraryNoteDropDelegate.noop }
+        return LibraryNoteDropDelegate(
+            hasActiveDrag: { draggingNoteID != nil && canMergeDrag(target: target) },
+            onTargetChanged: { targeted in
+                withAnimation(.easeInOut(duration: 0.14)) {
+                    if targeted && canMergeDrag(target: target) {
+                        dropTargetNoteID = target.id
+                    } else if dropTargetNoteID == target.id {
+                        dropTargetNoteID = nil
+                    }
+                }
+            },
+            onPerform: { providers in
+                let handled = handleNoteMergeDrop(providers: providers, target: target)
+                dropTargetNoteID = nil
+                draggingNoteID = nil
+                return handled
             }
         )
     }
@@ -1503,10 +1571,15 @@ struct LibraryView: View {
         }
     }
 
+    private var pdfCountAll: Int {
+        store.notes.filter { $0.hasPDF }.count
+    }
+
     private func badgeValue(for tab: LibrarySidebarTab) -> Int {
         switch tab {
         case .assignments: return undoneEntries.count
         case .favorites: return favoriteCount
+        case .pdfs: return pdfCountAll
         case .looseLeaf: return looseLeafCountAll
         default: return 0
         }
@@ -2003,6 +2076,7 @@ struct LibraryView: View {
             return (items.filter(\.isDone).count, items.count)
         }()
         let isSelected = selectedNoteIDs.contains(note.id)
+        let isMergeTargeted = dropTargetNoteID == note.id
 
         return VStack(spacing: 10) {
             Button {
@@ -2020,6 +2094,14 @@ struct LibraryView: View {
                     assignmentSummary: assignmentSummary,
                     looseLeafCount: looseLeafCount
                 )
+                .overlay {
+                    if isMergeTargeted {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(Color.teal, lineWidth: 3)
+                            .background(Color.teal.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                }
+                .scaleEffect(isMergeTargeted ? 1.05 : 1.0)
                 .overlay(alignment: .topTrailing) {
                     if isSelecting {
                         selectionBadge(isSelected: isSelected)
@@ -2067,6 +2149,10 @@ struct LibraryView: View {
             )
             .frame(width: 108, height: 146)
         })
+        .onDrop(
+            of: [.plainText, .text],
+            delegate: makeNoteMergeDropDelegate(target: note)
+        )
         .contextMenu {
             noteMenuContent(note)
         }
@@ -2225,6 +2311,13 @@ struct LibraryView: View {
                             )
                             .frame(width: 96, height: 130)
                         })
+                        .listRowBackground(
+                            dropTargetNoteID == note.id ? Color.teal.opacity(0.16) : nil
+                        )
+                        .onDrop(
+                            of: [.plainText, .text],
+                            delegate: makeNoteMergeDropDelegate(target: note)
+                        )
                         .contextMenu {
                             noteMenuContent(note)
                         }

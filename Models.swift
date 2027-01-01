@@ -640,6 +640,36 @@ final class NoteStore: ObservableObject {
     }
 
     @discardableResult
+    func addAssignmentSheet(
+        for returnNoteID: UUID,
+        assignmentItemID: UUID? = nil,
+        title: String,
+        paperStyle: PaperStyle = .grid,
+        paperSize: LooseLeafPaperSize = .a4,
+        isLandscape: Bool = false,
+        workspaceMode: WorkspaceMode = .split,
+        folderID: UUID? = nil
+    ) -> UUID {
+        let newID = addLooseLeaf(
+            title: title,
+            paperStyle: paperStyle,
+            paperSize: paperSize,
+            isLandscape: isLandscape,
+            folderID: folderID
+        )
+        if let idx = notes.firstIndex(where: { $0.id == newID }) {
+            notes[idx].returnNoteID = returnNoteID
+            notes[idx].assignmentItemID = assignmentItemID
+            notes[idx].isStandaloneLooseLeaf = nil
+            notes[idx].workspaceModeRaw = workspaceMode.rawValue
+            dirtyIndex = true
+            saveIndexNow()
+            thumbnailVersion &+= 1
+        }
+        return newID
+    }
+
+    @discardableResult
     func addSheet(
         to binderID: UUID,
         paperStyle: PaperStyle = .grid,
@@ -1355,10 +1385,16 @@ final class NoteStore: ObservableObject {
 
     // MARK: PDF 書き出し（元の PDF ベクター保持 + 手書き合成、ダーク時も白紙×黒インクで出力）
 
-    func exportPDF(for note: NoteItem, canvasWidth: CGFloat) -> URL? {
+    func exportPDF(for note: NoteItem, binder: NoteItem? = nil, canvasWidth: CGFloat) -> URL? {
         flush()
+        let targetBinder: NoteItem? = {
+            if let b = binder, b.isBinder { return b }
+            if note.isBinder { return note }
+            return nil
+        }()
+        let rawName = targetBinder?.title ?? note.title
         let baseWidth = max((note.hasPDF ? (note.pdfCanonicalWidth ?? canvasWidth) : canvasWidth), 240)
-        let safeName = note.title
+        let safeName = rawName
             .replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: ":", with: "_")
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1367,7 +1403,14 @@ final class NoteStore: ObservableObject {
         try? FileManager.default.removeItem(at: outURL)
 
         let data: Data
-        if note.hasPDF, let doc = pdfDocuments[note.id] ?? PDFDocument(url: pdfURL(note.id)), doc.pageCount > 0 {
+        if let tb = targetBinder {
+            let sheets = binderSheets(for: tb.id)
+            if sheets.isEmpty {
+                data = renderPlainNotePDF(note: note, baseWidth: baseWidth)
+            } else {
+                data = renderBinderPDF(sheets: sheets, fallbackWidth: baseWidth)
+            }
+        } else if note.hasPDF, let doc = pdfDocuments[note.id] ?? PDFDocument(url: pdfURL(note.id)), doc.pageCount > 0 {
             data = renderAnnotatedPDF(doc: doc, note: note, baseWidth: baseWidth)
         } else {
             data = renderPlainNotePDF(note: note, baseWidth: baseWidth)
@@ -1381,62 +1424,91 @@ final class NoteStore: ObservableObject {
         }
     }
 
-    private func renderAnnotatedPDF(doc: PDFDocument, note: NoteItem, baseWidth: CGFloat) -> Data {
-        let hPad: CGFloat = 10
-        let vPad: CGFloat = 10
-        let gap: CGFloat = 14
-        let availW = max(baseWidth - hPad * 2, 40)
-
-        let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 595, height: 842))
+    private func renderBinderPDF(sheets: [NoteItem], fallbackWidth: CGFloat) -> Data {
+        let firstSize = sheets.first?.paperSheetPointSize() ?? CGSize(width: fallbackWidth, height: fallbackWidth * 1.414)
+        let renderer = UIGraphicsPDFRenderer(bounds: CGRect(origin: .zero, size: firstSize))
         return renderer.pdfData { ctx in
-            var continuousY: CGFloat = vPad
-            for idx in 0..<doc.pageCount {
-                guard let page = doc.page(at: idx) else { continue }
-                let crop = page.bounds(for: .cropBox)
-                let swapped = !page.rotation.isMultiple(of: 180)
-                let pageSize = swapped
-                    ? CGSize(width: crop.height, height: crop.width)
-                    : crop.size
-                guard pageSize.width.isFinite, pageSize.height.isFinite,
-                      pageSize.width > 0, pageSize.height > 0 else { continue }
-
-                let pageBounds = CGRect(origin: .zero, size: pageSize)
-                ctx.beginPage(withBounds: pageBounds, pageInfo: [:])
-                let cg = ctx.cgContext
-                cg.setFillColor(UIColor.white.cgColor)
-                cg.fill(pageBounds)
-
-                cg.saveGState()
-                cg.translateBy(x: 0, y: pageSize.height)
-                cg.scaleBy(x: 1, y: -1)
-                page.draw(with: .cropBox, to: cg)
-                cg.restoreGState()
-
-                let drawH = availW * (pageSize.height / pageSize.width)
-                let baseRect: CGRect
-                let drawing: PKDrawing
-                if note.pdfDisplayMode == .paged {
-                    baseRect = CGRect(x: hPad, y: vPad, width: availW, height: drawH)
-                    drawing = pdfPageDrawing(for: note.id, page: idx)
+            for sheet in sheets {
+                if sheet.hasPDF, let doc = pdfDocuments[sheet.id] ?? PDFDocument(url: pdfURL(sheet.id)), doc.pageCount > 0 {
+                    let bw = max(sheet.pdfCanonicalWidth ?? fallbackWidth, 240)
+                    renderAnnotatedPages(doc: doc, note: sheet, baseWidth: bw, into: ctx)
                 } else {
-                    baseRect = CGRect(x: hPad, y: continuousY, width: availW, height: drawH)
-                    drawing = splitDrawing(for: note.id)
-                    continuousY += drawH + gap
-                }
-
-                if !drawing.strokes.isEmpty {
-                    var inkImage: UIImage?
-                    let lightTraits = UITraitCollection(userInterfaceStyle: .light)
-                    lightTraits.performAsCurrent {
-                        inkImage = drawing.image(from: baseRect, scale: 2.0)
-                    }
-                    inkImage?.draw(in: pageBounds)
+                    renderPlainNotePage(note: sheet, baseWidth: fallbackWidth, into: ctx)
                 }
             }
         }
     }
 
+    private func renderAnnotatedPDF(doc: PDFDocument, note: NoteItem, baseWidth: CGFloat) -> Data {
+        let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 595, height: 842))
+        return renderer.pdfData { ctx in
+            renderAnnotatedPages(doc: doc, note: note, baseWidth: baseWidth, into: ctx)
+        }
+    }
+
+    private func renderAnnotatedPages(doc: PDFDocument, note: NoteItem, baseWidth: CGFloat, into ctx: UIGraphicsPDFRendererContext) {
+        let hPad: CGFloat = 10
+        let vPad: CGFloat = 10
+        let gap: CGFloat = 14
+        let availW = max(baseWidth - hPad * 2, 40)
+        var continuousY: CGFloat = vPad
+        for idx in 0..<doc.pageCount {
+            guard let page = doc.page(at: idx) else { continue }
+            let crop = page.bounds(for: .cropBox)
+            let swapped = !page.rotation.isMultiple(of: 180)
+            let pageSize = swapped
+                ? CGSize(width: crop.height, height: crop.width)
+                : crop.size
+            guard pageSize.width.isFinite, pageSize.height.isFinite,
+                  pageSize.width > 0, pageSize.height > 0 else { continue }
+
+            let pageBounds = CGRect(origin: .zero, size: pageSize)
+            ctx.beginPage(withBounds: pageBounds, pageInfo: [:])
+            let cg = ctx.cgContext
+            cg.setFillColor(UIColor.white.cgColor)
+            cg.fill(pageBounds)
+
+            cg.saveGState()
+            cg.translateBy(x: 0, y: pageSize.height)
+            cg.scaleBy(x: 1, y: -1)
+            page.draw(with: .cropBox, to: cg)
+            cg.restoreGState()
+
+            let drawH = availW * (pageSize.height / pageSize.width)
+            let baseRect: CGRect
+            let drawing: PKDrawing
+            if note.pdfDisplayMode == .paged {
+                baseRect = CGRect(x: hPad, y: vPad, width: availW, height: drawH)
+                drawing = pdfPageDrawing(for: note.id, page: idx)
+            } else {
+                baseRect = CGRect(x: hPad, y: continuousY, width: availW, height: drawH)
+                drawing = splitDrawing(for: note.id)
+                continuousY += drawH + gap
+            }
+
+            if !drawing.strokes.isEmpty {
+                var inkImage: UIImage?
+                let lightTraits = UITraitCollection(userInterfaceStyle: .light)
+                lightTraits.performAsCurrent {
+                    inkImage = drawing.image(from: baseRect, scale: 2.0)
+                }
+                inkImage?.draw(in: pageBounds)
+            }
+        }
+    }
+
     private func renderPlainNotePDF(note: NoteItem, baseWidth: CGFloat) -> Data {
+        let pageSize = plainNotePDFPageSize(note: note, baseWidth: baseWidth)
+        let renderer = UIGraphicsPDFRenderer(bounds: CGRect(origin: .zero, size: pageSize))
+        return renderer.pdfData { ctx in
+            renderPlainNotePage(note: note, baseWidth: baseWidth, into: ctx)
+        }
+    }
+
+    private func plainNotePDFPageSize(note: NoteItem, baseWidth: CGFloat) -> CGSize {
+        if let sheet = note.paperSheetPointSize() {
+            return sheet
+        }
         let drawing = splitDrawing(for: note.id)
         let screenshot = screenshots[note.id]
         var contentBottom: CGFloat = 0
@@ -1450,65 +1522,70 @@ final class NoteStore: ObservableObject {
             contentBottom = max(contentBottom, drawing.bounds.maxY + 48)
         }
         let totalHeight = max(contentBottom, baseWidth * 1.414)
-        let pageSize = CGSize(width: baseWidth, height: totalHeight)
+        return CGSize(width: baseWidth, height: totalHeight)
+    }
+
+    private func renderPlainNotePage(note: NoteItem, baseWidth: CGFloat, into ctx: UIGraphicsPDFRendererContext) {
+        let drawing = splitDrawing(for: note.id)
+        let screenshot = screenshots[note.id]
+        let pageSize = plainNotePDFPageSize(note: note, baseWidth: baseWidth)
+        let w = pageSize.width
+        let totalHeight = pageSize.height
         let pageBounds = CGRect(origin: .zero, size: pageSize)
 
-        let renderer = UIGraphicsPDFRenderer(bounds: pageBounds)
-        return renderer.pdfData { ctx in
-            ctx.beginPage(withBounds: pageBounds, pageInfo: [:])
-            let cg = ctx.cgContext
-            cg.setFillColor(UIColor.white.cgColor)
-            cg.fill(pageBounds)
+        ctx.beginPage(withBounds: pageBounds, pageInfo: [:])
+        let cg = ctx.cgContext
+        cg.setFillColor(UIColor.white.cgColor)
+        cg.fill(pageBounds)
 
-            if note.paperStyle != .plain {
-                let spacing: CGFloat = 24
-                if note.paperStyle == .dots {
-                    cg.setFillColor(UIColor(red: 0.62, green: 0.72, blue: 0.84, alpha: 1).cgColor)
-                    var y: CGFloat = spacing / 2
-                    while y < totalHeight {
-                        var x: CGFloat = spacing / 2
-                        while x < baseWidth {
-                            cg.fillEllipse(in: CGRect(x: x - 1.1, y: y - 1.1, width: 2.2, height: 2.2))
-                            x += spacing
-                        }
-                        y += spacing
-                    }
-                } else {
-                    cg.setStrokeColor(UIColor(red: 0.76, green: 0.84, blue: 0.92, alpha: 1).cgColor)
-                    cg.setLineWidth(0.7)
-                    var x: CGFloat = 0
-                    while x <= baseWidth {
-                        cg.move(to: CGPoint(x: x, y: 0))
-                        cg.addLine(to: CGPoint(x: x, y: totalHeight))
+        if note.paperStyle != .plain {
+            let spacing: CGFloat = 24
+            if note.paperStyle == .dots {
+                cg.setFillColor(UIColor(red: 0.62, green: 0.72, blue: 0.84, alpha: 1).cgColor)
+                var y: CGFloat = spacing / 2
+                while y < totalHeight {
+                    var x: CGFloat = spacing / 2
+                    while x < w {
+                        cg.fillEllipse(in: CGRect(x: x - 1.1, y: y - 1.1, width: 2.2, height: 2.2))
                         x += spacing
                     }
-                    var y: CGFloat = 0
-                    while y <= totalHeight {
-                        cg.move(to: CGPoint(x: 0, y: y))
-                        cg.addLine(to: CGPoint(x: baseWidth, y: y))
-                        y += spacing
-                    }
-                    cg.strokePath()
+                    y += spacing
                 }
-            }
-
-            if let img = screenshot, img.size.width > 0, img.size.height > 0 {
-                let padding: CGFloat = 16
-                let availW = max(baseWidth - padding * 2, 40)
-                let scale = min(1, availW / img.size.width)
-                let w = img.size.width * scale
-                let h = img.size.height * scale
-                img.draw(in: CGRect(x: (baseWidth - w) / 2, y: padding, width: w, height: h))
-            }
-
-            if !drawing.strokes.isEmpty {
-                var inkImage: UIImage?
-                let lightTraits = UITraitCollection(userInterfaceStyle: .light)
-                lightTraits.performAsCurrent {
-                    inkImage = drawing.image(from: pageBounds, scale: 2.0)
+            } else {
+                cg.setStrokeColor(UIColor(red: 0.76, green: 0.84, blue: 0.92, alpha: 1).cgColor)
+                cg.setLineWidth(0.7)
+                var x: CGFloat = 0
+                while x <= w {
+                    cg.move(to: CGPoint(x: x, y: 0))
+                    cg.addLine(to: CGPoint(x: x, y: totalHeight))
+                    x += spacing
                 }
-                inkImage?.draw(in: pageBounds)
+                var y: CGFloat = 0
+                while y <= totalHeight {
+                    cg.move(to: CGPoint(x: 0, y: y))
+                    cg.addLine(to: CGPoint(x: w, y: y))
+                    y += spacing
+                }
+                cg.strokePath()
             }
+        }
+
+        if let img = screenshot, img.size.width > 0, img.size.height > 0 {
+            let padding: CGFloat = 16
+            let availW = max(w - padding * 2, 40)
+            let scale = min(1, availW / img.size.width)
+            let iw = img.size.width * scale
+            let ih = img.size.height * scale
+            img.draw(in: CGRect(x: (w - iw) / 2, y: padding, width: iw, height: ih))
+        }
+
+        if !drawing.strokes.isEmpty {
+            var inkImage: UIImage?
+            let lightTraits = UITraitCollection(userInterfaceStyle: .light)
+            lightTraits.performAsCurrent {
+                inkImage = drawing.image(from: pageBounds, scale: 2.0)
+            }
+            inkImage?.draw(in: pageBounds)
         }
     }
 
