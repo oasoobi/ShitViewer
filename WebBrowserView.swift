@@ -124,6 +124,304 @@ enum WebScripts {
     body:has(#BtnBox_LL) .sideMenuLearningRecord {
         display: none !important;
     }
+
+    /* 本棚ページ最適化（#filter_sub 存在時のみ適用・固有名詞ゼロ） */
+    html:has(#filter_sub),
+    body:has(#filter_sub) {
+        background: #f4f6f9 !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        overflow-x: hidden !important;
+    }
+    body:has(#filter_sub) #app {
+        background: #f4f6f9 !important;
+        min-height: 100vh !important;
+        width: 100% !important;
+        max-width: 100% !important;
+        box-sizing: border-box !important;
+    }
+    body:has(#filter_sub) #header {
+        position: sticky !important;
+        top: 0 !important;
+        z-index: 900 !important;
+        width: 100% !important;
+        height: auto !important;
+        min-height: 60px !important;
+        padding: 12px 20px !important;
+        box-sizing: border-box !important;
+        display: flex !important;
+        align-items: center !important;
+        flex-wrap: wrap !important;
+        gap: 10px !important;
+        background: rgba(244, 246, 249, 0.86) !important;
+        -webkit-backdrop-filter: blur(22px) saturate(160%) !important;
+        backdrop-filter: blur(22px) saturate(160%) !important;
+        border-bottom: 0.5px solid rgba(0, 0, 0, 0.08) !important;
+    }
+    body:has(#filter_sub) #filter_sub {
+        position: static !important;
+        display: flex !important;
+        align-items: center !important;
+        gap: 8px !important;
+        width: auto !important;
+        height: auto !important;
+        margin: 0 !important;
+        padding: 0 !important;
+    }
+    body:has(#filter_sub) #filter_sub button.menu_style {
+        height: 34px !important;
+        min-width: 72px !important;
+        padding: 0 16px !important;
+        border-radius: 999px !important;
+        border: 0.5px solid rgba(0, 0, 0, 0.10) !important;
+        background: rgba(255, 255, 255, 0.92) !important;
+        color: #1c1e22 !important;
+        font-size: 13px !important;
+        font-weight: 600 !important;
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06) !important;
+        margin: 0 !important;
+    }
+    body:has(#filter_sub) #filter_sub button.menu_style.select {
+        background: #0a73e0 !important;
+        border-color: #0a73e0 !important;
+        color: #ffffff !important;
+        box-shadow: 0 2px 8px rgba(10, 115, 224, 0.28) !important;
+    }
+    body:has(#filter_sub) .mb_add_icon {
+        width: 34px !important;
+        height: 34px !important;
+        border-radius: 999px !important;
+        background: rgba(255, 255, 255, 0.92) !important;
+        border: 0.5px solid rgba(0, 0, 0, 0.10) !important;
+        display: flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06) !important;
+    }
+    body:has(#filter_sub) .mb_add_icon img {
+        width: 18px !important;
+        height: 18px !important;
+    }
+    body:has(#filter_sub) #sort_btn {
+        position: static !important;
+        margin-left: auto !important;
+        height: 34px !important;
+        padding: 0 14px !important;
+        border-radius: 999px !important;
+        border: 0.5px solid rgba(0, 0, 0, 0.10) !important;
+        background: rgba(255, 255, 255, 0.92) !important;
+        color: #1c1e22 !important;
+        font-size: 12.5px !important;
+        font-weight: 600 !important;
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06) !important;
+        display: inline-flex !important;
+        align-items: center !important;
+        gap: 6px !important;
+    }
+    body:has(#filter_sub) #account_acc {
+        position: relative !important;
+        top: auto !important;
+        right: auto !important;
+        left: auto !important;
+        width: auto !important;
+        max-width: 210px !important;
+        height: 34px !important;
+        border-radius: 999px !important;
+        border: 0.5px solid rgba(0, 0, 0, 0.10) !important;
+        background: rgba(255, 255, 255, 0.92) !important;
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06) !important;
+        overflow: hidden !important;
+        display: flex !important;
+        align-items: center !important;
+        font-size: 12px !important;
+    }
+    body:has(#filter_sub) #account_acc[style*="display: block"],
+    body:has(#filter_sub) #account_acc:focus-within {
+        overflow: visible !important;
+    }
+
+    body:has(#filter_sub) .mainContents {
+        width: 100% !important;
+        max-width: 100% !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        height: auto !important;
+        background: transparent !important;
+        box-sizing: border-box !important;
+    }
+    body:has(#filter_sub) section#main {
+        background: transparent !important;
+        padding: 24px 26px 110px 26px !important;
+        margin: 0 !important;
+        height: auto !important;
+        min-height: calc(100vh - 70px) !important;
+        box-sizing: border-box !important;
+        display: grid !important;
+        grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)) !important;
+        gap: 28px 22px !important;
+        align-items: start !important;
+    }
+    /* 古い横長グレー棚板をすっきり消す */
+    body:has(#filter_sub) section#main::before,
+    body:has(#filter_sub) section#main::after,
+    body:has(#filter_sub) .book_textbook::before,
+    body:has(#filter_sub) .book_textbook::after,
+    body:has(#filter_sub) .book_foot::before,
+    body:has(#filter_sub) .book_foot::after {
+        display: none !important;
+        background: none !important;
+        box-shadow: none !important;
+    }
+    body:has(#filter_sub) .book_textbook {
+        position: relative !important;
+        width: 100% !important;
+        height: auto !important;
+        margin: 0 !important;
+        padding: 14px 12px 12px 12px !important;
+        border-radius: 16px !important;
+        background: #ffffff !important;
+        border: 0.5px solid rgba(0, 0, 0, 0.06) !important;
+        box-shadow: 0 4px 14px rgba(0, 0, 0, 0.06) !important;
+        box-sizing: border-box !important;
+        display: flex !important;
+        flex-direction: column !important;
+        align-items: center !important;
+        transition: transform 0.14s ease, box-shadow 0.14s ease !important;
+    }
+    body:has(#filter_sub) .book_textbook:active {
+        transform: scale(0.97) !important;
+        box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08) !important;
+    }
+    body:has(#filter_sub) .book_textbook > .flex_wrap_row {
+        display: flex !important;
+        justify-content: center !important;
+        align-items: flex-start !important;
+        width: 100% !important;
+        height: auto !important;
+        background: transparent !important;
+    }
+    body:has(#filter_sub) .book_img {
+        width: auto !important;
+        max-width: 100% !important;
+        height: auto !important;
+        margin: 0 !important;
+        display: flex !important;
+        justify-content: center !important;
+    }
+    body:has(#filter_sub) .book_img img {
+        max-width: 132px !important;
+        width: 100% !important;
+        height: auto !important;
+        border-radius: 8px !important;
+        box-shadow: 0 6px 16px rgba(0, 0, 0, 0.14), 2px 0 0 rgba(0, 0, 0, 0.05) !important;
+    }
+    body:has(#filter_sub) .book_foot {
+        width: 100% !important;
+        height: auto !important;
+        margin-top: 10px !important;
+        padding: 0 !important;
+        background: transparent !important;
+        text-align: center !important;
+        display: flex !important;
+        justify-content: center !important;
+    }
+    body:has(#filter_sub) .book_foot .tag_1 {
+        width: 100% !important;
+        height: auto !important;
+        line-height: 1.35 !important;
+        font-size: 12.5px !important;
+        font-weight: 600 !important;
+        color: #1c1e22 !important;
+        white-space: normal !important;
+        display: -webkit-box !important;
+        -webkit-line-clamp: 2 !important;
+        -webkit-box-orient: vertical !important;
+        overflow: hidden !important;
+        text-align: center !important;
+        background: transparent !important;
+        padding: 0 2px !important;
+    }
+    /* 下部フッターを浮かんだ Liquid Glass ドックに整形（切れ防止） */
+    body:has(#filter_sub) #footer {
+        position: fixed !important;
+        bottom: max(14px, env(safe-area-inset-bottom)) !important;
+        left: 50% !important;
+        right: auto !important;
+        transform: translateX(-50%) !important;
+        width: auto !important;
+        max-width: calc(100vw - 24px) !important;
+        height: 54px !important;
+        padding: 6px 8px !important;
+        margin: 0 !important;
+        border-radius: 999px !important;
+        background: rgba(255, 255, 255, 0.84) !important;
+        -webkit-backdrop-filter: blur(24px) saturate(180%) !important;
+        backdrop-filter: blur(24px) saturate(180%) !important;
+        border: 0.5px solid rgba(0, 0, 0, 0.10) !important;
+        box-shadow: 0 10px 30px rgba(0, 0, 0, 0.14) !important;
+        display: flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        gap: 6px !important;
+        z-index: 950 !important;
+        box-sizing: border-box !important;
+    }
+    body:has(#filter_sub) #footer > div {
+        width: auto !important;
+        height: 42px !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        display: flex !important;
+        align-items: center !important;
+    }
+    body:has(#filter_sub) #footer .footer_btn {
+        position: static !important;
+        width: auto !important;
+        min-width: 82px !important;
+        height: 40px !important;
+        padding: 0 14px !important;
+        margin: 0 !important;
+        border-radius: 999px !important;
+        border: none !important;
+        background: transparent !important;
+        color: #1c1e22 !important;
+        font-size: 13px !important;
+        font-weight: 600 !important;
+        letter-spacing: 0 !important;
+        box-shadow: none !important;
+        display: inline-flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        gap: 7px !important;
+        white-space: nowrap !important;
+    }
+    body:has(#filter_sub) #footer .footer_btn:active {
+        background: rgba(0, 0, 0, 0.08) !important;
+    }
+    body:has(#filter_sub) #footer .fm_img {
+        position: static !important;
+        width: 26px !important;
+        height: 26px !important;
+        border-radius: 999px !important;
+        background: rgba(10, 115, 224, 0.12) !important;
+        display: inline-flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        margin: 0 !important;
+        flex-shrink: 0 !important;
+    }
+    body:has(#filter_sub) #footer .fm_img svg {
+        width: 15px !important;
+        height: 15px !important;
+        fill: #0a73e0 !important;
+    }
+    body:has(#filter_sub) #footer .fm_img svg path,
+    body:has(#filter_sub) #footer .fm_img svg rect,
+    body:has(#filter_sub) #footer .fm_img svg circle {
+        fill: #0a73e0 !important;
+    }
     """
 
     /// ダークモード時に紙面・小問ビューアを自然な暗色表示にする CSS（本棚の表紙は反転しない）
@@ -158,6 +456,57 @@ enum WebScripts {
     body:has(#contents.contentsPanel) #popupContentsLinkList a,
     body:has(#contents.contentsPanel) #popupContentsLinkList li {
         color: #f2f4f8 !important;
+    }
+
+    /* ダークモード時の本棚ページ（表紙画像は反転しない） */
+    html:has(#filter_sub),
+    body:has(#filter_sub),
+    body:has(#filter_sub) #app {
+        background: #141517 !important;
+        color: #f2f4f8 !important;
+    }
+    body:has(#filter_sub) #header {
+        background: rgba(20, 21, 23, 0.86) !important;
+        border-bottom-color: rgba(255, 255, 255, 0.08) !important;
+    }
+    body:has(#filter_sub) #filter_sub button.menu_style:not(.select),
+    body:has(#filter_sub) .mb_add_icon,
+    body:has(#filter_sub) #sort_btn,
+    body:has(#filter_sub) #account_acc {
+        background: rgba(255, 255, 255, 0.10) !important;
+        border-color: rgba(255, 255, 255, 0.12) !important;
+        color: #f2f4f8 !important;
+    }
+    body:has(#filter_sub) .mb_add_icon img {
+        filter: invert(1) !important;
+    }
+    body:has(#filter_sub) .book_textbook {
+        background: #1e2025 !important;
+        border-color: rgba(255, 255, 255, 0.09) !important;
+        box-shadow: 0 6px 18px rgba(0, 0, 0, 0.34) !important;
+    }
+    body:has(#filter_sub) .book_foot .tag_1 {
+        color: #eef1f6 !important;
+    }
+    body:has(#filter_sub) #footer {
+        background: rgba(30, 32, 37, 0.86) !important;
+        border-color: rgba(255, 255, 255, 0.12) !important;
+        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.48) !important;
+    }
+    body:has(#filter_sub) #footer .footer_btn {
+        color: #f2f4f8 !important;
+    }
+    body:has(#filter_sub) #footer .footer_btn:active {
+        background: rgba(255, 255, 255, 0.12) !important;
+    }
+    body:has(#filter_sub) #footer .fm_img {
+        background: rgba(59, 130, 246, 0.22) !important;
+    }
+    body:has(#filter_sub) #footer .fm_img svg,
+    body:has(#filter_sub) #footer .fm_img svg path,
+    body:has(#filter_sub) #footer .fm_img svg rect,
+    body:has(#filter_sub) #footer .fm_img svg circle {
+        fill: #7cb4ff !important;
     }
     """
 
