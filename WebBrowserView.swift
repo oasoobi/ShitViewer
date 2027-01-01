@@ -2321,6 +2321,22 @@ final class WebViewModel: ObservableObject {
         scheduleBookshelfRefresh()
     }
 
+    /// 現在の URL に教材ID（sub / id）が含まれているか
+    var hasTextbookParams: Bool {
+        let candidates = [currentView?.url?.absoluteString, webView?.url?.absoluteString, currentURLString]
+        for case let raw? in candidates where !raw.isEmpty {
+            if let comps = URLComponents(string: raw),
+               let items = comps.queryItems {
+                let sub = items.first(where: { $0.name == "sub" })?.value ?? ""
+                let id = items.first(where: { $0.name == "id" })?.value ?? ""
+                if !sub.isEmpty && !id.isEmpty {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     func loadURLString(_ rawURL: String) {
         let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let url = URL(string: trimmed) else {

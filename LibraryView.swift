@@ -207,31 +207,33 @@ private struct NotebookCoverView: View {
 
                     if !mini {
                         VStack(alignment: .leading, spacing: 6) {
-                            HStack {
+                            HStack(alignment: .top) {
+                                Text("バインダー")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 3)
+                                    .background(accent.opacity(0.92), in: Capsule())
                                 Spacer()
                                 if note.isPinned {
                                     Image(systemName: "star.fill")
                                         .font(.system(size: 11, weight: .bold))
                                         .foregroundColor(.yellow)
+                                        .padding(5)
+                                        .background(Color.black.opacity(0.45), in: Circle())
                                 }
                             }
                             Spacer()
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text("バインダー")
-                                    .font(.system(size: 9.5, weight: .bold))
-                                    .foregroundColor(.white)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2.5)
-                                    .background(accent.opacity(0.92), in: Capsule())
-                                Text("\(sheetCount) 枚")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundColor(isDark ? .white.opacity(0.86) : .primary.opacity(0.76))
-                                    .padding(.leading, 2)
-                            }
+                            Text("\(sheetCount) 枚")
+                                .font(.system(size: 10.5, weight: .bold))
+                                .foregroundColor(isDark ? .white.opacity(0.92) : .primary.opacity(0.80))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2.5)
+                                .background((isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.08)), in: Capsule())
                         }
-                        .padding(.leading, spineW + 10)
-                        .padding(.trailing, 8)
-                        .padding(.vertical, 9)
+                        .padding(.leading, spineW + 7)
+                        .padding(.trailing, 7)
+                        .padding(.vertical, 7)
                     }
                 }
                 .frame(width: max(w - (mini ? 2 : 5), 1), height: h)
@@ -314,17 +316,25 @@ private struct NotebookCoverView: View {
                             .padding(.horizontal, ruleInset)
                             .padding(.top, h * 0.30)
                         } else {
-                            // 右上のピン留め星
-                            if note.isPinned {
-                                HStack {
-                                    Spacer()
+                            // 全カード共通: 左上バッジ＋右上ピン留め星
+                            HStack(alignment: .top) {
+                                Text("ノート")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 3)
+                                    .background(accent.opacity(0.92), in: Capsule())
+                                Spacer()
+                                if note.isPinned {
                                     Image(systemName: "star.fill")
-                                        .font(.system(size: max(9, w * 0.08), weight: .bold))
-                                        .foregroundColor(accent)
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundColor(.yellow)
+                                        .padding(4.5)
+                                        .background(Color.black.opacity(0.45), in: Circle())
                                 }
-                                .padding(.top, 7)
-                                .padding(.trailing, 8)
                             }
+                            .padding(.top, 7)
+                            .padding(.horizontal, 7)
 
                             // 上部のタイトル用 1 本線（ロゴなし）
                             VStack(spacing: 0) {
@@ -520,11 +530,11 @@ private struct NotebookCoverView: View {
                 VStack(spacing: h * 0.085) {
                     ForEach(0..<6, id: \.self) { _ in
                         Circle()
-                            .fill(isDark ? Color(red: 0.08, green: 0.085, blue: 0.095) : Color(uiColor: .systemGroupedBackground))
+                            .fill(isDark ? Color(red: 0.106, green: 0.114, blue: 0.137) : Color(red: 0.953, green: 0.961, blue: 0.973))
                             .frame(width: max(6, w * 0.042), height: max(6, w * 0.042))
                             .overlay(
                                 Circle()
-                                    .strokeBorder(Color.black.opacity(isDark ? 0.35 : 0.14), lineWidth: 0.6)
+                                    .strokeBorder(isDark ? Color.white.opacity(0.18) : Color.black.opacity(0.16), lineWidth: 0.6)
                             )
                     }
                 }
@@ -532,16 +542,25 @@ private struct NotebookCoverView: View {
 
                 if !mini {
                     VStack {
-                        HStack {
-                            Spacer()
-                            Text("ルーズリーフ")
+                        HStack(alignment: .top) {
+                            Text("リーフ")
                                 .font(.system(size: 9.5, weight: .bold))
                                 .foregroundColor(.white)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 3)
-                                .background(Color.teal.opacity(0.90), in: Capsule())
+                                .background(Color.teal.opacity(0.92), in: Capsule())
+                            Spacer()
+                            if note.isPinned {
+                                Image(systemName: "star.fill")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundColor(.yellow)
+                                    .padding(5)
+                                    .background(Color.black.opacity(0.45), in: Circle())
+                            }
                         }
-                        .padding(7)
+                        .padding(.top, 7)
+                        .padding(.leading, max(16, w * 0.13))
+                        .padding(.trailing, 7)
                         Spacer()
                     }
                 }
@@ -550,9 +569,9 @@ private struct NotebookCoverView: View {
             .clipShape(RoundedRectangle(cornerRadius: r, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: r, style: .continuous)
-                    .strokeBorder(isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.10), lineWidth: 0.75)
+                    .strokeBorder(isDark ? Color.white.opacity(0.24) : Color.black.opacity(0.13), lineWidth: 0.9)
             )
-            .shadow(color: Color.black.opacity(isDark ? 0.32 : 0.10), radius: 6, x: 0, y: 3)
+            .shadow(color: Color.black.opacity(isDark ? 0.42 : 0.12), radius: 7, x: 0, y: 4)
         }
         .aspectRatio(0.76, contentMode: .fit)
     }
@@ -894,18 +913,21 @@ struct LibraryView: View {
         guard target.isBinder || (target.isStandaloneLooseLeaf == true && !target.hasPDF && target.returnNoteID == nil) else {
             return false
         }
-        guard let draggedID = draggingNoteID, draggedID != target.id else {
-            return true
+        guard let draggedID = draggingNoteID else {
+            return false
+        }
+        guard draggedID != target.id else {
+            return false
         }
         guard let dragged = store.notes.first(where: { $0.id == draggedID }) else { return false }
-        return !dragged.isBinder && !dragged.hasPDF && dragged.returnNoteID == nil
+        return !dragged.isBinder && dragged.isStandaloneLooseLeaf == true && !dragged.hasPDF && dragged.returnNoteID == nil
     }
 
     private func handleNoteMergeDrop(providers: [NSItemProvider], target: NoteItem) -> Bool {
         func applyMerge(_ draggedID: UUID) {
             guard draggedID != target.id,
                   let dragged = store.notes.first(where: { $0.id == draggedID }),
-                  !dragged.isBinder, !dragged.hasPDF, dragged.returnNoteID == nil else { return }
+                  !dragged.isBinder, dragged.isStandaloneLooseLeaf == true, !dragged.hasPDF, dragged.returnNoteID == nil else { return }
             withAnimation(.easeOut(duration: 0.22)) {
                 if target.isBinder {
                     store.attachSheets([draggedID], to: target.id)
@@ -949,7 +971,8 @@ struct LibraryView: View {
         let acceptsTarget = target.isBinder || (target.isStandaloneLooseLeaf == true && !target.hasPDF && target.returnNoteID == nil)
         guard acceptsTarget else { return LibraryNoteDropDelegate.noop }
         return LibraryNoteDropDelegate(
-            hasActiveDrag: { draggingNoteID != nil && canMergeDrag(target: target) },
+            hasActiveDrag: { canMergeDrag(target: target) },
+            strictActiveDragOnly: true,
             onTargetChanged: { targeted in
                 withAnimation(.easeInOut(duration: 0.14)) {
                     if targeted && canMergeDrag(target: target) {
@@ -1100,6 +1123,18 @@ struct LibraryView: View {
             }
         }
         return list
+    }
+
+    private var shelfBackground: Color {
+        effectiveIsDark
+            ? Color(red: 0.106, green: 0.114, blue: 0.137)
+            : Color(red: 0.953, green: 0.961, blue: 0.973)
+    }
+
+    private var shelfCardBackground: Color {
+        effectiveIsDark
+            ? Color(red: 0.153, green: 0.165, blue: 0.196)
+            : Color.white
     }
 
     private var gridColumns: [GridItem] {
@@ -1744,7 +1779,7 @@ struct LibraryView: View {
                     .padding(.top, 12)
                     .padding(.bottom, 40)
             }
-            .background(Color(uiColor: .systemBackground))
+            .background(shelfBackground)
         } else if isListMode && !(visibleFolders.isEmpty && visibleNotes.isEmpty) {
             nativeDocumentsList
         } else {
@@ -1770,7 +1805,7 @@ struct LibraryView: View {
             }
             .id(currentFolderID?.uuidString ?? activeTab.rawValue)
             .transition(.opacity.combined(with: .offset(y: 16)))
-            .background(Color(uiColor: .systemBackground))
+            .background(shelfBackground)
         }
     }
 
@@ -2003,12 +2038,12 @@ struct LibraryView: View {
         .frame(width: cardWidth, alignment: .leading)
         .frame(maxWidth: cardWidth == nil ? .infinity : nil, alignment: .leading)
         .background(
-            Color(uiColor: .systemBackground),
+            shelfCardBackground,
             in: RoundedRectangle(cornerRadius: 14, style: .continuous)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Color(uiColor: .separator).opacity(0.28), lineWidth: 0.5)
+                .strokeBorder(effectiveIsDark ? Color.white.opacity(0.11) : Color.black.opacity(0.08), lineWidth: 0.7)
         )
     }
 
@@ -2148,7 +2183,7 @@ struct LibraryView: View {
                 }
             } label: {
                 Color.clear
-                    .aspectRatio(0.74, contentMode: .fit)
+                    .aspectRatio(0.76, contentMode: .fit)
                     .overlay(alignment: .bottom) {
                         GoodNotesFolderTile(
                             color: color,
@@ -2158,7 +2193,7 @@ struct LibraryView: View {
                             isOpening: isOpening
                         )
                         .padding(.horizontal, 2)
-                        .padding(.bottom, 4)
+                        .padding(.bottom, 2)
                     }
                     .overlay(alignment: .topTrailing) {
                         if isSelecting {
@@ -2184,11 +2219,15 @@ struct LibraryView: View {
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundColor(.secondary)
                     }
+                    .frame(height: 20)
                 }
                 Text("\(count) 件")
                     .font(.caption2)
                     .foregroundColor(.secondary)
+                    .lineLimit(1)
+                    .frame(height: 15)
             }
+            .frame(maxWidth: .infinity)
         }
         .contentShape(Rectangle())
         .onDrop(
@@ -2267,13 +2306,16 @@ struct LibraryView: View {
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundColor(.secondary)
                     }
+                    .frame(height: 20)
                 }
 
                 Text(relativeDateString(note.updatedAt))
                     .font(.caption2)
                     .foregroundColor(.secondary)
                     .lineLimit(1)
+                    .frame(height: 15)
             }
+            .frame(maxWidth: .infinity)
         }
         .modifier(OptionalNoteDragModifier(
             isEnabled: note.returnNoteID == nil,
@@ -2474,6 +2516,8 @@ struct LibraryView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .background(shelfBackground)
     }
 
     // MARK: 共通コンテキスト／▾メニュー
@@ -2778,17 +2822,22 @@ struct LibraryView: View {
 
 private struct LibraryNoteDropDelegate: DropDelegate {
     let hasActiveDrag: () -> Bool
+    var strictActiveDragOnly: Bool = false
     let onTargetChanged: (Bool) -> Void
     let onPerform: ([NSItemProvider]) -> Bool
 
     static let noop = LibraryNoteDropDelegate(
         hasActiveDrag: { false },
+        strictActiveDragOnly: true,
         onTargetChanged: { _ in },
         onPerform: { _ in false }
     )
 
     func validateDrop(info: DropInfo) -> Bool {
-        hasActiveDrag() || info.hasItemsConforming(to: [.plainText, .text])
+        if strictActiveDragOnly {
+            return hasActiveDrag()
+        }
+        return hasActiveDrag() || info.hasItemsConforming(to: [.plainText, .text])
     }
 
     func dropEntered(info: DropInfo) {

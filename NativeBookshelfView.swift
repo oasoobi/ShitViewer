@@ -8,8 +8,8 @@ struct NativeBookshelfView: View {
     let isDark: Bool
     let topInset: CGFloat
 
-    private let darkBg = Color(red: 0.078, green: 0.082, blue: 0.090)
-    private let lightBg = Color(red: 0.96, green: 0.97, blue: 0.985)
+    private let darkBg = Color(red: 0.106, green: 0.114, blue: 0.137)
+    private let lightBg = Color(red: 0.953, green: 0.961, blue: 0.973)
     private let accentBlue = Color(red: 0.04, green: 0.45, blue: 0.88)
 
     private var gridColumns: [GridItem] {

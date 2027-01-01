@@ -40,7 +40,8 @@ struct SVPTapButtonStyle: ButtonStyle {
 private let svpPasteGreen = Color(red: 0.11, green: 0.56, blue: 0.25)
 
 /// Keynote ダークモード準拠のマットチャコール (#141517)
-private let svpKeynoteDarkBg = Color(red: 0.078, green: 0.082, blue: 0.090)
+private let svpKeynoteDarkBg = Color(red: 0.106, green: 0.114, blue: 0.137)
+private let svpStudioLightBg = Color(red: 0.953, green: 0.961, blue: 0.973)
 private let svpKeynoteDarkUIColor = UIColor(red: 0.078, green: 0.082, blue: 0.090, alpha: 1.0)
 
 extension View {
@@ -308,6 +309,7 @@ struct ContentView: View {
     @State private var showPDFImporter = false
     @State private var showAssignmentSheet = false
     @State private var activeAssignmentID: UUID? = nil
+    @State private var pendingAutoAssignment: (item: AssignmentItem, parentNoteID: UUID)? = nil
     @State private var activeBinderID: UUID? = nil
     @State private var presentedBinderManager: BinderManagerTarget? = nil
     @State private var pdfImportError: String? = nil
@@ -491,7 +493,7 @@ struct ContentView: View {
             }
         }
         .ignoresSafeArea(.container, edges: .bottom)
-        .background(effectiveIsDark ? svpKeynoteDarkBg : Color(uiColor: .systemBackground))
+        .background(effectiveIsDark ? svpKeynoteDarkBg : svpStudioLightBg)
         .onAppear {
             if showLibrary {
                 toolPicker.setSuspended(true)
@@ -528,6 +530,12 @@ struct ContentView: View {
         .onChange(of: webModel.currentURLString) { newValue in
             guard !isStandaloneWebOnly && !showLibrary else { return }
             store.updateSourceURL(newValue, for: store.selectedNoteID)
+            if let pending = pendingAutoAssignment, webModel.hasTextbookParams {
+                pendingAutoAssignment = nil
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) {
+                    self.syncTextbookForAssignmentItem(pending.item, parentNoteID: pending.parentNoteID)
+                }
+            }
         }
         .onChange(of: store.selectedNoteID) { newID in
             guard !isStandaloneWebOnly && !showLibrary else { return }
@@ -1342,7 +1350,7 @@ struct ContentView: View {
         let answerAreaHeight = max(webFrame.height - topToolbarHeight - secondaryTopHeight - bottomBarHeight, 1)
         let showWeb = currentMode != .noteOnly
         return ZStack(alignment: .topLeading) {
-            effectiveIsDark ? svpKeynoteDarkBg : Color(uiColor: .systemBackground)
+            effectiveIsDark ? svpKeynoteDarkBg : svpStudioLightBg
 
             StudyWebView(
                 model: webModel,
@@ -1838,7 +1846,7 @@ struct ContentView: View {
             }
         }
         .frame(minWidth: 280, maxWidth: 360)
-        .background(Color(uiColor: .systemBackground))
+        .background(effectiveIsDark ? svpKeynoteDarkBg : svpStudioLightBg)
     }
 
     private func bookControlBar(bottomInset: CGFloat) -> some View {
@@ -2485,6 +2493,7 @@ struct ContentView: View {
         }
 
         if let savedURL = item.linkedSlideURL, !savedURL.isEmpty {
+            pendingAutoAssignment = nil
             webModel.openLinkedTextbook(
                 pageNum: item.linkedTextbookPage,
                 slideURL: savedURL,
@@ -2495,8 +2504,31 @@ struct ContentView: View {
             return
         }
 
+        // 未完了の課題から開いた直後など、まだ教材が開かれていない場合はエラートーストを出さずに連携待機する
+        if !webModel.hasTextbookParams {
+            pendingAutoAssignment = (item: item, parentNoteID: parentNoteID)
+            if let src = parentNote.sourceURL,
+               !src.isEmpty,
+               let comps = URLComponents(string: src),
+               let qItems = comps.queryItems,
+               !(qItems.first(where: { $0.name == "sub" })?.value ?? "").isEmpty,
+               !(qItems.first(where: { $0.name == "id" })?.value ?? "").isEmpty {
+                webModel.loadURLString(src)
+                showToast("教材を読み込んで「\(item.label)」を開きます…")
+            } else {
+                showToast("教材を選ぶと「\(item.label)」を自動で開きます")
+            }
+            return
+        }
+
+        pendingAutoAssignment = nil
         webModel.searchProblemNumber(item.searchQuery) { hits, errMsg in
             if hits.isEmpty {
+                if let err = errMsg, err.contains("教材ID") {
+                    self.pendingAutoAssignment = (item: item, parentNoteID: parentNoteID)
+                    self.showToast("教材を選ぶと「\(item.label)」を自動で開きます")
+                    return
+                }
                 let fallback = errMsg ?? "「\(item.label)」が見つかりませんでした（右画面の教材をご確認ください）"
                 self.showToast(fallback)
                 return
