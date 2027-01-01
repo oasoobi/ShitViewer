@@ -798,9 +798,29 @@ enum WebScripts {
                 const before = pos > 0 ? hay[pos - 1] : ' ';
                 const after = pos + q.length < hay.length ? hay[pos + q.length] : ' ';
                 const digitExact = !(/[0-9]/.test(q) && (/[0-9]/.test(before) || /[0-9]/.test(after)));
-                const rawPage = pg.page || pg.page_no || pg.pageNum || pg.textbook_page || pg.textbookPage || pg.p || '';
-                const pnum = parseInt(String(rawPage), 10);
-                const validPage = (!isNaN(pnum) && pnum > 0) ? pnum : 0;
+                const rawPage = pg.page || pg.page_no || pg.pageNum || pg.textbook_page || pg.textbookPage || pg.p || pg.disp_page || pg.display_page || '';
+                let validPage = 0;
+                const rangeMatch = String(rawPage || '').match(/^(\d{1,4})\s*[-–〜~\/]\s*(\d{1,4})$/);
+                if (rangeMatch) {
+                    const pA = parseInt(rangeMatch[1], 10);
+                    const pB = parseInt(rangeMatch[2], 10);
+                    const sideHint = String(pg.side || pg.pos || pg.lr || pg.position || '').toLowerCase();
+                    if (sideHint === 'right' || sideHint === 'r' || pg.is_right === true) {
+                        validPage = Math.max(pA, pB);
+                    } else if (sideHint === 'left' || sideHint === 'l' || pg.is_left === true) {
+                        validPage = Math.min(pA, pB);
+                    } else {
+                        validPage = pA;
+                    }
+                } else {
+                    const pnum = parseInt(String(rawPage), 10);
+                    validPage = (!isNaN(pnum) && pnum > 0) ? pnum : 0;
+                }
+                if (validPage === 0) {
+                    const endRaw = pg.right_page || pg.page_end || pg.end_page || '';
+                    const ep = parseInt(String(endRaw), 10);
+                    if (!isNaN(ep) && ep > 0) validPage = ep;
+                }
                 const slideURL = slideViewerPath ? (window.location.origin + slideViewerPath + '?id=' + encodeURIComponent(id) + '&sub=' + encodeURIComponent(sub) + '#page=' + encodeURIComponent(pageId)) : '';
                 hits.push({
                     title: title || pageId,
@@ -879,6 +899,127 @@ enum WebScripts {
     });
     return { hits: hits.slice(0, 40), totalFound: hits.length, source: 'search' };
     """
+
+    /// ジャンプ後の実際の表示ページ（見開き・単ページ・左右方向）を確認し、
+    /// 右半分ページで1ページ前が見えているズレを補正／右半分へ自動スクロールする
+    static func verifyAndAlignPageJS(targetPage: Int, allowStepAdvance: Bool) -> String {
+        return """
+        (function() {
+            var target = \(targetPage);
+            var allowStep = \(allowStepAdvance ? "true" : "false");
+
+            function parseRange(txt) {
+                var s = String(txt || '').replace(/[！-～]/g, function(ch) {
+                    return String.fromCharCode(ch.charCodeAt(0) - 0xFEE0);
+                }).trim();
+                var rm = s.match(/(\\d{1,4})\\s*[-–〜~\\/]\\s*(\\d{1,4})/);
+                if (rm) {
+                    var a = parseInt(rm[1], 10);
+                    var b = parseInt(rm[2], 10);
+                    if (!isNaN(a) && !isNaN(b) && a > 0 && b > 0 && a !== b) {
+                        return { kind: 'spread', left: a, right: b };
+                    }
+                }
+                var sm = s.match(/^(\\d{1,4})$/);
+                if (sm) {
+                    var n = parseInt(sm[1], 10);
+                    if (!isNaN(n) && n > 0) {
+                        return { kind: 'single', page: n };
+                    }
+                }
+                return null;
+            }
+
+            var input = document.querySelector('#pageNumJump input');
+            var info = input ? parseRange(input.value) : null;
+            if (!info) {
+                var labelEls = document.querySelectorAll('#pageNumJump, .page_num, .page-num, .pageNum, [data-current-page]');
+                for (var i = 0; i < labelEls.length; i++) {
+                    var txt = labelEls[i].getAttribute('data-current-page') || labelEls[i].textContent || '';
+                    info = parseRange(txt);
+                    if (info) break;
+                }
+            }
+            var hashMatch = (window.location.hash || '').match(/page=(\\d+)/);
+            var hashPage = hashMatch ? parseInt(hashMatch[1], 10) : 0;
+            var isRTL = (document.documentElement.getAttribute('dir') || '').toLowerCase() === 'rtl'
+                || (document.body && getComputedStyle(document.body).direction === 'rtl');
+
+            function findHorizontalScroller() {
+                var best = null;
+                var bestOverflow = 0;
+                var candidates = document.querySelectorAll('div, main, section, #viewer, #contents, .viewer');
+                for (var i = 0; i < candidates.length; i++) {
+                    var el = candidates[i];
+                    var ov = el.scrollWidth - el.clientWidth;
+                    if (ov > 24 && el.clientHeight > 150 && ov > bestOverflow) {
+                        var style = getComputedStyle(el);
+                        if (style.overflowX === 'auto' || style.overflowX === 'scroll' || el === document.scrollingElement) {
+                            best = el;
+                            bestOverflow = ov;
+                        }
+                    }
+                }
+                if (!best && document.scrollingElement && document.scrollingElement.scrollWidth - document.scrollingElement.clientWidth > 24) {
+                    best = document.scrollingElement;
+                }
+                return best;
+            }
+
+            function panToSide(side) {
+                var sc = findHorizontalScroller();
+                if (!sc) return false;
+                var maxX = Math.max(0, sc.scrollWidth - sc.clientWidth);
+                if (maxX <= 12) return false;
+                sc.scrollTo({ left: (side === 'right') ? maxX : 0, behavior: 'smooth' });
+                return true;
+            }
+
+            function clickForwardButton() {
+                var sel = isRTL
+                    ? ['#BtnBox_LH a', '#BtnBox_LH', '[title*="次"]', '[aria-label*="次"]']
+                    : ['#BtnBox_RH a', '#BtnBox_RH', '[title*="次"]', '[aria-label*="次"]'];
+                for (var i = 0; i < sel.length; i++) {
+                    var btn = document.querySelector(sel[i]);
+                    if (btn) { btn.click(); return true; }
+                }
+                return false;
+            }
+
+            // ケース1: 見開き表示（例: "232-233" または "233-232"）
+            if (info && info.kind === 'spread') {
+                if (info.left === target) {
+                    return panToSide('left') ? 'panned_left' : 'spread_ok_left';
+                }
+                if (info.right === target) {
+                    return panToSide('right') ? 'panned_right' : 'spread_ok_right';
+                }
+                // 見開きペア全体が1ページ前にズレている場合（例: 230-231 で target=232 or 233）
+                if (allowStep && Math.max(info.left, info.right) === target - 1) {
+                    return clickForwardButton() ? 'stepped_forward_spread' : 'need_step';
+                }
+                return 'spread_other:' + info.left + '-' + info.right;
+            }
+
+            // ケース2: 単ページ表記だが 1ページ前（例: 232）に落ちている
+            var shown = (info && info.kind === 'single') ? info.page : hashPage;
+            if (shown === target - 1) {
+                var sc = findHorizontalScroller();
+                if (sc && sc.scrollWidth > sc.clientWidth * 1.18) {
+                    // 実際には見開きの左半分が表示されている状態 → 右半分へ寄せる
+                    return panToSide(isRTL ? 'left' : 'right') ? 'panned_spread_fallback' : 'wide_spread_no_scroll';
+                }
+                if (allowStep) {
+                    // 本当に単ページで1つ前だった場合のみ1回だけ次ページへ進める
+                    return clickForwardButton() ? 'stepped_forward_single' : 'single_behind';
+                }
+                return 'single_behind';
+            }
+
+            return 'ok:' + (shown || 0);
+        })()
+        """
+    }
 
     static func jumpToPage(pageNumber: Int) -> String {
         return """
@@ -1152,44 +1293,74 @@ enum WebScripts {
     const hm = hash.match(/page=([^&]+)/);
     const pageId = hm ? decodeURIComponent(hm[1]) : '';
 
+    function parsePageObj(pg) {
+        if (!pg || typeof pg !== 'object') return 0;
+        const raw = pg.page || pg.page_no || pg.pageNum || pg.textbook_page || pg.textbookPage || pg.p || pg.disp_page || pg.display_page || '';
+        const rm = String(raw || '').match(/^(\d{1,4})\s*[-–〜~\/]\s*(\d{1,4})$/);
+        if (rm) {
+            const pA = parseInt(rm[1], 10);
+            const pB = parseInt(rm[2], 10);
+            const sideHint = String(pg.side || pg.pos || pg.lr || pg.position || '').toLowerCase();
+            if (sideHint === 'right' || sideHint === 'r' || pg.is_right === true) return Math.max(pA, pB);
+            if (sideHint === 'left' || sideHint === 'l' || pg.is_left === true) return Math.min(pA, pB);
+            return pA;
+        }
+        const n = parseInt(String(raw || ''), 10);
+        if (!isNaN(n) && n > 0) return n;
+        const endRaw = pg.right_page || pg.page_end || pg.end_page || '';
+        const ep = parseInt(String(endRaw || ''), 10);
+        return (!isNaN(ep) && ep > 0) ? ep : 0;
+    }
+
     function parsePageVal(raw) {
         const n = parseInt(String(raw || ''), 10);
         return (!isNaN(n) && n > 0) ? n : 0;
     }
 
     if (id && sub && pageId && paths.length > 0) {
-        window.__svpQuesDBCache = window.__svpQuesDBCache || {};
-        const cacheKey = id + '::' + sub;
-        let qdb = window.__svpQuesDBCache[cacheKey];
-        if (qdb === undefined) {
-            qdb = null;
+        // searchProblemJSONJS と同じキャッシュ・同じキー（sub + '/' + id）を共有する
+        window.__svpQuesCache = window.__svpQuesCache || {};
+        const cacheKey = sub + '/' + id;
+        let qData = window.__svpQuesCache[cacheKey];
+        if (qData === undefined) {
+            qData = null;
             for (const tpl of paths) {
                 if (!tpl) continue;
-                const url = tpl.replaceAll('{sub}', encodeURIComponent(sub)).replaceAll('{id}', encodeURIComponent(id));
+                const url = String(tpl).replaceAll('{sub}', encodeURIComponent(sub)).replaceAll('{id}', encodeURIComponent(id));
                 try {
                     const r = await fetch(url, { credentials: 'include' });
                     if (r.ok) {
                         const j = await r.json();
-                        if (j && j.pages && typeof j.pages === 'object') {
-                            qdb = j;
+                        if (j && ((j.nodes && typeof j.nodes === 'object') || (j.pages && typeof j.pages === 'object'))) {
+                            qData = j;
                             break;
                         }
                     }
                 } catch (e) {}
             }
-            window.__svpQuesDBCache[cacheKey] = qdb;
+            window.__svpQuesCache[cacheKey] = qData;
         }
-        if (qdb && qdb.pages && qdb.pages[pageId]) {
-            const pg = qdb.pages[pageId];
-            const found = parsePageVal(pg.page || pg.page_no || pg.pageNum || pg.textbook_page || pg.textbookPage || pg.p || '');
+        // 1) 正スキーマ: qData.nodes[nodeId][pageId]
+        if (qData && qData.nodes && typeof qData.nodes === 'object') {
+            for (const [, pages] of Object.entries(qData.nodes)) {
+                if (!pages || typeof pages !== 'object') continue;
+                if (pages[pageId]) {
+                    const found = parsePageObj(pages[pageId]);
+                    if (found > 0) return found;
+                }
+            }
+        }
+        // 2) 互換スキーマ: qData.pages[pageId]
+        if (qData && qData.pages && qData.pages[pageId]) {
+            const found = parsePageObj(qData.pages[pageId]);
             if (found > 0) return found;
         }
     }
 
-    // フォールバック: スライド DOM からページ番号候補を読む
-    const nodes = document.querySelectorAll('[data-page], .page_num, .page-num, .pageNum, .header, .title, h1, h2');
+    // フォールバック: 現在アクティブなスライドヘッダーからページ番号候補を読む
+    const nodes = document.querySelectorAll('.page_num, .page-num, .pageNum, .active [data-page], [data-current-page], header h1, .header .title, h1, h2');
     for (const el of nodes) {
-        const dp = parsePageVal(el.getAttribute && el.getAttribute('data-page'));
+        const dp = parsePageVal((el.getAttribute && (el.getAttribute('data-current-page') || el.getAttribute('data-page'))) || '');
         if (dp > 0) return dp;
         const txt = String(el.textContent || '');
         const m = txt.match(/(?:[Pp]\.?\s*(\d{1,4})|(\d{1,4})\s*ページ)/);
@@ -1599,6 +1770,7 @@ final class WebViewModel: ObservableObject {
     @Published var isBookshelfPage = false
     @Published var currentSlideTextbookPage: Int = 0
     private var lastResolvedSlideURL: String = ""
+    private var jumpRequestToken: Int = 0
     @Published var showWebBookshelfFallback = false
     @Published var bookshelfBooks: [BookshelfBookItem] = []
     @Published var bookshelfFilters: [BookshelfFilterItem] = []
@@ -1972,15 +2144,51 @@ final class WebViewModel: ObservableObject {
         }
     }
 
+    /// 保存済みのスライド URL / 教材ページ番号を使って即座に教材を開く
+    func openLinkedTextbook(pageNum: Int?, slideURL: String?, title: String?) {
+        if let s = slideURL, !s.isEmpty {
+            let hit = ProblemSearchHit(
+                title: title ?? "",
+                pageNum: pageNum ?? 0,
+                pageLabel: (pageNum ?? 0) > 0 ? "P\(pageNum!)" : "小問",
+                slideURL: s,
+                snippet: ""
+            )
+            selectSearchHit(hit, preferPaper: false)
+            return
+        }
+        if let p = pageNum, p > 0 {
+            jumpToPageNumber(p)
+        }
+    }
+
     func jumpToPageNumber(_ page: Int) {
         guard page > 0 else { return }
         showTOCSheet = false
-        webView?.evaluateJavaScript(WebScripts.jumpToPage(pageNumber: page)) { [weak self] _, _ in
-            DispatchQueue.main.async {
-                if self?.hasPopup == true {
-                    self?.closePopup()
+        jumpRequestToken &+= 1
+        let token = jumpRequestToken
+        let runJump = { [weak self] in
+            guard let self = self, self.jumpRequestToken == token else { return }
+            self.webView?.evaluateJavaScript(WebScripts.jumpToPage(pageNumber: page)) { [weak self] _, _ in
+                guard let self = self, self.jumpRequestToken == token else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                    guard let self = self, self.jumpRequestToken == token else { return }
+                    self.webView?.evaluateJavaScript(WebScripts.verifyAndAlignPageJS(targetPage: page, allowStepAdvance: true)) { [weak self] _, _ in
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { [weak self] in
+                            guard let self = self, self.jumpRequestToken == token else { return }
+                            self.webView?.evaluateJavaScript(WebScripts.verifyAndAlignPageJS(targetPage: page, allowStepAdvance: false), completionHandler: nil)
+                        }
+                    }
                 }
             }
+        }
+        if hasPopup {
+            closePopup()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                runJump()
+            }
+        } else {
+            runJump()
         }
     }
 

@@ -121,6 +121,14 @@ struct AssignmentItem: Identifiable, Codable, Equatable {
     /// 問題の見出し・単元名（例: "三角方程式の解法: sinθ, cosθ, tan"）
     var topic: String?
     var isDone: Bool
+    /// この問題番号に紐付けられたルーズリーフ（`NoteItem.id`）
+    var linkedLooseLeafID: UUID?
+    /// 確定した教材のページ番号（例: 233）
+    var linkedTextbookPage: Int?
+    /// 確定した小問スライド URL
+    var linkedSlideURL: String?
+    /// 確定した教材側の問題タイトル（例: "基本例題136 75° の三角比"）
+    var linkedProblemTitle: String?
 
     init(
         id: UUID = UUID(),
@@ -129,7 +137,11 @@ struct AssignmentItem: Identifiable, Codable, Equatable {
         searchQuery: String? = nil,
         bookHint: String? = nil,
         topic: String? = nil,
-        isDone: Bool = false
+        isDone: Bool = false,
+        linkedLooseLeafID: UUID? = nil,
+        linkedTextbookPage: Int? = nil,
+        linkedSlideURL: String? = nil,
+        linkedProblemTitle: String? = nil
     ) {
         self.id = id
         self.pdfPageIndex = max(0, pdfPageIndex)
@@ -138,6 +150,10 @@ struct AssignmentItem: Identifiable, Codable, Equatable {
         self.bookHint = bookHint
         self.topic = topic
         self.isDone = isDone
+        self.linkedLooseLeafID = linkedLooseLeafID
+        self.linkedTextbookPage = linkedTextbookPage
+        self.linkedSlideURL = linkedSlideURL
+        self.linkedProblemTitle = linkedProblemTitle
     }
 
     init(from decoder: Decoder) throws {
@@ -149,6 +165,10 @@ struct AssignmentItem: Identifiable, Codable, Equatable {
         bookHint = try c.decodeIfPresent(String.self, forKey: .bookHint)
         topic = try c.decodeIfPresent(String.self, forKey: .topic)
         isDone = try c.decodeIfPresent(Bool.self, forKey: .isDone) ?? false
+        linkedLooseLeafID = try c.decodeIfPresent(UUID.self, forKey: .linkedLooseLeafID)
+        linkedTextbookPage = try c.decodeIfPresent(Int.self, forKey: .linkedTextbookPage)
+        linkedSlideURL = try c.decodeIfPresent(String.self, forKey: .linkedSlideURL)
+        linkedProblemTitle = try c.decodeIfPresent(String.self, forKey: .linkedProblemTitle)
     }
 
     /// 種類部分（例: "基本例題", "重要例題", "応用例題", "発展例題", "例題", "練習", "EX"）
@@ -790,9 +810,187 @@ final class NoteStore: ObservableObject {
 
     func scratchpad(for sourceID: UUID, assignmentItemID: UUID? = nil) -> NoteItem? {
         if let aid = assignmentItemID {
+            if let parent = notes.first(where: { $0.id == sourceID }),
+               let item = parent.pdfAssignmentItems?.first(where: { $0.id == aid }),
+               let linkedID = item.linkedLooseLeafID,
+               let linkedNote = notes.first(where: { $0.id == linkedID }) {
+                return linkedNote
+            }
             return notes.first(where: { $0.returnNoteID == sourceID && $0.assignmentItemID == aid })
+                ?? notes.first(where: { $0.assignmentItemID == aid })
         }
         return notes.first(where: { $0.returnNoteID == sourceID && $0.assignmentItemID == nil })
+    }
+
+    /// 問題番号に紐付けられたルーズリーフを取得（双方向 ID → レガシー参照の順で解決）
+    func linkedLooseLeaf(for item: AssignmentItem, in parentNoteID: UUID) -> NoteItem? {
+        if let linkedID = item.linkedLooseLeafID,
+           let note = notes.first(where: { $0.id == linkedID }) {
+            return note
+        }
+        return scratchpad(for: parentNoteID, assignmentItemID: item.id)
+    }
+
+    /// ルーズリーフ ID から逆引きで親課題ノートと問題番号を取得
+    func linkedAssignment(for looseLeafID: UUID) -> (parentNote: NoteItem, item: AssignmentItem)? {
+        for parent in notes {
+            if let items = parent.pdfAssignmentItems,
+               let found = items.first(where: { $0.linkedLooseLeafID == looseLeafID }) {
+                return (parent, found)
+            }
+        }
+        if let leaf = notes.first(where: { $0.id == looseLeafID }),
+           let aid = leaf.assignmentItemID {
+            if let rid = leaf.returnNoteID,
+               let parent = notes.first(where: { $0.id == rid }),
+               let found = parent.pdfAssignmentItems?.first(where: { $0.id == aid }) {
+                return (parent, found)
+            }
+            for parent in notes {
+                if let found = parent.pdfAssignmentItems?.first(where: { $0.id == aid }) {
+                    return (parent, found)
+                }
+            }
+        }
+        return nil
+    }
+
+    /// 問題番号と既存ルーズリーフを双方向で紐付ける
+    func linkLooseLeaf(_ looseLeafID: UUID, toAssignmentItem itemID: UUID, in parentNoteID: UUID) {
+        guard let pIdx = notes.firstIndex(where: { $0.id == parentNoteID }),
+              var items = notes[pIdx].pdfAssignmentItems,
+              let iIdx = items.firstIndex(where: { $0.id == itemID }),
+              let lIdx = notes.firstIndex(where: { $0.id == looseLeafID }) else { return }
+
+        if let prevLeafID = items[iIdx].linkedLooseLeafID, prevLeafID != looseLeafID,
+           let prevIdx = notes.firstIndex(where: { $0.id == prevLeafID }),
+           notes[prevIdx].assignmentItemID == itemID {
+            notes[prevIdx].assignmentItemID = nil
+        }
+        if let prevAID = notes[lIdx].assignmentItemID, prevAID != itemID {
+            for np in notes.indices {
+                if var arr = notes[np].pdfAssignmentItems,
+                   let ai = arr.firstIndex(where: { $0.id == prevAID && $0.linkedLooseLeafID == looseLeafID }) {
+                    arr[ai].linkedLooseLeafID = nil
+                    notes[np].pdfAssignmentItems = arr
+                }
+            }
+        }
+
+        items[iIdx].linkedLooseLeafID = looseLeafID
+        notes[pIdx].pdfAssignmentItems = items
+        notes[pIdx].updatedAt = Date()
+
+        notes[lIdx].assignmentItemID = itemID
+        if notes[lIdx].returnNoteID == nil {
+            notes[lIdx].returnNoteID = parentNoteID
+        }
+        notes[lIdx].updatedAt = Date()
+
+        dirtyIndex = true
+        saveIndexNow()
+        thumbnailVersion &+= 1
+    }
+
+    /// 問題番号とルーズリーフの紐付けを解除（ルーズリーフ自体は削除しない）
+    func unlinkLooseLeaf(fromAssignmentItem itemID: UUID, in parentNoteID: UUID) {
+        guard let pIdx = notes.firstIndex(where: { $0.id == parentNoteID }),
+              var items = notes[pIdx].pdfAssignmentItems,
+              let iIdx = items.firstIndex(where: { $0.id == itemID }) else { return }
+
+        let oldLeafID = items[iIdx].linkedLooseLeafID
+        items[iIdx].linkedLooseLeafID = nil
+        notes[pIdx].pdfAssignmentItems = items
+        notes[pIdx].updatedAt = Date()
+
+        for nIdx in notes.indices {
+            if (notes[nIdx].id == oldLeafID || (notes[nIdx].returnNoteID == parentNoteID && notes[nIdx].assignmentItemID == itemID)),
+               notes[nIdx].assignmentItemID == itemID {
+                notes[nIdx].assignmentItemID = nil
+            }
+        }
+
+        dirtyIndex = true
+        saveIndexNow()
+        thumbnailVersion &+= 1
+    }
+
+    /// 問題番号の確定済み教材ページ・スライドURL・タイトルを保存
+    func updateAssignmentLink(
+        itemID: UUID,
+        in parentNoteID: UUID,
+        textbookPage: Int?,
+        slideURL: String?,
+        problemTitle: String?,
+        clearExisting: Bool = false
+    ) {
+        guard let pIdx = notes.firstIndex(where: { $0.id == parentNoteID }),
+              var items = notes[pIdx].pdfAssignmentItems,
+              let iIdx = items.firstIndex(where: { $0.id == itemID }) else { return }
+        if clearExisting {
+            items[iIdx].linkedTextbookPage = nil
+            items[iIdx].linkedSlideURL = nil
+            items[iIdx].linkedProblemTitle = nil
+        } else {
+            if let p = textbookPage, p > 0 { items[iIdx].linkedTextbookPage = p }
+            if let u = slideURL, !u.isEmpty { items[iIdx].linkedSlideURL = u }
+            if let t = problemTitle, !t.isEmpty { items[iIdx].linkedProblemTitle = t }
+        }
+        notes[pIdx].pdfAssignmentItems = items
+        notes[pIdx].updatedAt = Date()
+        dirtyIndex = true
+        saveIndexNow()
+    }
+
+    /// 既存データ読み込み・インポート後に双方向リンクを自動補完＆不正参照を掃除
+    func reconcileAssignmentLinks() {
+        let validNoteIDs = Set(notes.map(\.id))
+        var changed = false
+
+        for pIdx in notes.indices {
+            guard var items = notes[pIdx].pdfAssignmentItems, !items.isEmpty else { continue }
+            let parentID = notes[pIdx].id
+            var itemsChanged = false
+            for iIdx in items.indices {
+                let itemID = items[iIdx].id
+                if let lid = items[iIdx].linkedLooseLeafID, !validNoteIDs.contains(lid) {
+                    items[iIdx].linkedLooseLeafID = nil
+                    itemsChanged = true
+                }
+                if items[iIdx].linkedLooseLeafID == nil {
+                    if let match = notes.first(where: { $0.returnNoteID == parentID && $0.assignmentItemID == itemID })
+                        ?? notes.first(where: { $0.assignmentItemID == itemID }) {
+                        items[iIdx].linkedLooseLeafID = match.id
+                        itemsChanged = true
+                    }
+                } else if let lid = items[iIdx].linkedLooseLeafID,
+                          let lIdx = notes.firstIndex(where: { $0.id == lid }),
+                          notes[lIdx].assignmentItemID != itemID {
+                    notes[lIdx].assignmentItemID = itemID
+                    changed = true
+                }
+            }
+            if itemsChanged {
+                notes[pIdx].pdfAssignmentItems = items
+                changed = true
+            }
+        }
+        if changed {
+            dirtyIndex = true
+        }
+    }
+
+    /// 手動紐付け候補となるルーズリーフ一覧
+    func availableLooseLeafsForLinking(parentNoteID: UUID) -> [NoteItem] {
+        let bundled = sheetIDsInBinders
+        return notes.filter { note in
+            note.id != parentNoteID
+                && !note.isBinder
+                && !note.hasPDF
+                && !bundled.contains(note.id)
+                && (note.isStandaloneLooseLeaf == true || note.returnNoteID == nil || note.returnNoteID == parentNoteID)
+        }
+        .sorted { $0.updatedAt > $1.updatedAt }
     }
 
     func scratchpads(for sourceID: UUID) -> [NoteItem] {
@@ -885,13 +1083,24 @@ final class NoteStore: ObservableObject {
         isLandscape: Bool = false,
         workspaceMode: WorkspaceMode = .split
     ) -> [NoteItem] {
-        guard let parent = notes.first(where: { $0.id == parentNoteID }) else { return [] }
-        let items = parent.pdfAssignmentItems ?? []
+        guard let pIdx = notes.firstIndex(where: { $0.id == parentNoteID }) else { return [] }
+        let parent = notes[pIdx]
+        var items = parent.pdfAssignmentItems ?? []
         var didCreate = false
+        var didUpdateLink = false
         var ordered: [NoteItem] = []
 
-        for item in items {
-            if let existing = notes.first(where: { $0.returnNoteID == parentNoteID && $0.assignmentItemID == item.id }) {
+        for iIdx in items.indices {
+            let item = items[iIdx]
+            if let existing = linkedLooseLeaf(for: item, in: parentNoteID) {
+                if item.linkedLooseLeafID != existing.id {
+                    items[iIdx].linkedLooseLeafID = existing.id
+                    didUpdateLink = true
+                }
+                if let eIdx = notes.firstIndex(where: { $0.id == existing.id }), notes[eIdx].assignmentItemID != item.id {
+                    notes[eIdx].assignmentItemID = item.id
+                    didUpdateLink = true
+                }
                 ordered.append(existing)
             } else {
                 let sheet = NoteItem(
@@ -907,9 +1116,14 @@ final class NoteStore: ObservableObject {
                 notes.append(sheet)
                 splitDrawings[sheet.id] = PKDrawing()
                 overlayDrawings[sheet.id] = PKDrawing()
+                items[iIdx].linkedLooseLeafID = sheet.id
                 ordered.append(sheet)
                 didCreate = true
+                didUpdateLink = true
             }
+        }
+        if didUpdateLink {
+            notes[pIdx].pdfAssignmentItems = items
         }
 
         // 問題項目に紐付かない汎用ルーズリーフがあれば後ろに添える
@@ -918,7 +1132,7 @@ final class NoteStore: ObservableObject {
             .sorted { $0.createdAt < $1.createdAt }
         ordered.append(contentsOf: extras)
 
-        if didCreate {
+        if didCreate || didUpdateLink {
             dirtyIndex = true
             saveIndexNow()
             thumbnailVersion &+= 1
@@ -945,9 +1159,23 @@ final class NoteStore: ObservableObject {
         paperStyle: PaperStyle = .grid
     ) -> UUID {
         flush()
+        if let aid = assignmentItemID,
+           let parent = notes.first(where: { $0.id == sourceID }),
+           let item = parent.pdfAssignmentItems?.first(where: { $0.id == aid }),
+           let existing = linkedLooseLeaf(for: item, in: sourceID) {
+            if item.linkedLooseLeafID != existing.id {
+                linkLooseLeaf(existing.id, toAssignmentItem: aid, in: sourceID)
+            }
+            selectedNoteID = existing.id
+            UserDefaults.standard.set(existing.id.uuidString, forKey: lastSelectedKey)
+            return existing.id
+        }
         if let existing = notes.first(where: {
             $0.returnNoteID == sourceID && $0.assignmentItemID == assignmentItemID
         }) {
+            if let aid = assignmentItemID {
+                linkLooseLeaf(existing.id, toAssignmentItem: aid, in: sourceID)
+            }
             selectedNoteID = existing.id
             UserDefaults.standard.set(existing.id.uuidString, forKey: lastSelectedKey)
             return existing.id
@@ -968,6 +1196,13 @@ final class NoteStore: ObservableObject {
         notes.append(scratch)
         splitDrawings[scratch.id] = PKDrawing()
         overlayDrawings[scratch.id] = PKDrawing()
+        if let aid = assignmentItemID,
+           let pIdx = notes.firstIndex(where: { $0.id == sourceID }),
+           var items = notes[pIdx].pdfAssignmentItems,
+           let iIdx = items.firstIndex(where: { $0.id == aid }) {
+            items[iIdx].linkedLooseLeafID = scratch.id
+            notes[pIdx].pdfAssignmentItems = items
+        }
         selectedNoteID = scratch.id
         UserDefaults.standard.set(scratch.id.uuidString, forKey: lastSelectedKey)
         dirtyIndex = true
@@ -995,9 +1230,18 @@ final class NoteStore: ObservableObject {
         flush()
 
         notes.remove(at: index)
-        // 削除されたシートを各バインダーの参照から外す
-        for i in notes.indices where notes[i].binderSheetIDs?.contains(id) == true {
-            notes[i].binderSheetIDs?.removeAll { $0 == id }
+        // 削除されたシートを各バインダー・課題項目の参照から外す
+        for i in notes.indices {
+            if notes[i].binderSheetIDs?.contains(id) == true {
+                notes[i].binderSheetIDs?.removeAll { $0 == id }
+            }
+            if var items = notes[i].pdfAssignmentItems,
+               items.contains(where: { $0.linkedLooseLeafID == id }) {
+                for j in items.indices where items[j].linkedLooseLeafID == id {
+                    items[j].linkedLooseLeafID = nil
+                }
+                notes[i].pdfAssignmentItems = items
+            }
         }
         splitDrawings[id] = nil
         overlayDrawings[id] = nil
@@ -1256,6 +1500,7 @@ final class NoteStore: ObservableObject {
         guard let index = notes.firstIndex(where: { $0.id == id }) else { return }
         notes[index].pdfAssignmentItems = items
         notes[index].updatedAt = Date()
+        reconcileAssignmentLinks()
         dirtyIndex = true
         saveIndexNow()
     }
@@ -1967,6 +2212,8 @@ final class NoteStore: ObservableObject {
             }
         }
 
+        reconcileAssignmentLinks()
+
         if dirtyIndex {
             saveIndexNow()
         }
@@ -2044,14 +2291,16 @@ enum PDFAssignmentExtractor {
         existing: [AssignmentItem],
         onProgress: @escaping @MainActor @Sendable (Int, Int) -> Void
     ) async -> PDFAssignmentExtractReport {
-        // 既存の完了状態を（ページ + 種類 + 番号）と（種類 + 番号）で厳密に引き継ぐ
+        // 既存の完了状態・ルーズリーフ紐付け・確定ページを（ページ + 種類 + 番号）と（種類 + 番号）で厳密に引き継ぐ
         // 例: 基本例題136 と 例題136 / 重要例題136 / 練習136 は別物として扱う
-        let doneByPageAndQuery: Set<String> = Set(
-            existing.filter(\.isDone).map { "\($0.pdfPageIndex)::\(normalizeCompact($0.searchQuery))" }
-        )
-        let doneByQuery: Set<String> = Set(
-            existing.filter(\.isDone).map { normalizeCompact($0.searchQuery) }
-        )
+        var existingByPageAndQuery: [String: AssignmentItem] = [:]
+        var existingByQuery: [String: AssignmentItem] = [:]
+        for ex in existing {
+            let nq = normalizeCompact(ex.searchQuery)
+            let key = "\(ex.pdfPageIndex)::\(nq)"
+            if existingByPageAndQuery[key] == nil { existingByPageAndQuery[key] = ex }
+            if existingByQuery[nq] == nil { existingByQuery[nq] = ex }
+        }
         let fallbackExisting = existing
 
         return await Task.detached(priority: .userInitiated) {
@@ -2131,11 +2380,17 @@ enum PDFAssignmentExtractor {
                 }
 
                 for var item in pageItems {
-                    let key = "\(item.pdfPageIndex)::\(normalizeCompact(item.searchQuery))"
+                    let nq = normalizeCompact(item.searchQuery)
+                    let key = "\(item.pdfPageIndex)::\(nq)"
                     guard !seen.contains(key) else { continue }
                     seen.insert(key)
-                    if doneByPageAndQuery.contains(key) || doneByQuery.contains(normalizeCompact(item.searchQuery)) {
-                        item.isDone = true
+                    if let prev = existingByPageAndQuery[key] ?? existingByQuery[nq] {
+                        item.id = prev.id
+                        item.isDone = prev.isDone
+                        item.linkedLooseLeafID = prev.linkedLooseLeafID
+                        item.linkedTextbookPage = prev.linkedTextbookPage
+                        item.linkedSlideURL = prev.linkedSlideURL
+                        item.linkedProblemTitle = prev.linkedProblemTitle
                     }
                     results.append(item)
                 }
@@ -3207,6 +3462,9 @@ extension NoteStore {
                     if let mapped = assignmentMap[item.id] {
                         c.id = mapped
                     }
+                    if let lid = item.linkedLooseLeafID {
+                        c.linkedLooseLeafID = noteMap[lid]
+                    }
                     return c
                 }
             }
@@ -3250,6 +3508,8 @@ extension NoteStore {
             if let binder = importedNotes.first(where: \.isBinder) { return binder.id }
             return importedNotes.first(where: { $0.returnNoteID == nil })?.id ?? importedNotes.first?.id
         }()
+
+        reconcileAssignmentLinks()
 
         return StudyPackageImportSummary(
             kind: manifest.kind,

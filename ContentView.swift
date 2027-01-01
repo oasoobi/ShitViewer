@@ -2421,6 +2421,36 @@ struct ContentView: View {
         }
     }
 
+    private func syncTextbookForAssignmentItem(_ item: AssignmentItem, parentNoteID: UUID) {
+        let allItems = store.notes.first(where: { $0.id == parentNoteID })?.pdfAssignmentItems ?? []
+        if let savedURL = item.linkedSlideURL, !savedURL.isEmpty {
+            webModel.openLinkedTextbook(
+                pageNum: item.linkedTextbookPage,
+                slideURL: savedURL,
+                title: item.linkedProblemTitle ?? item.label
+            )
+            return
+        }
+        if let savedPage = item.linkedTextbookPage, savedPage > 0 {
+            webModel.openLinkedTextbook(pageNum: savedPage, slideURL: nil, title: item.linkedProblemTitle ?? item.label)
+            return
+        }
+        webModel.searchProblemNumber(item.searchQuery) { hits, _ in
+            guard !hits.isEmpty else { return }
+            let result = AssignmentMatcher.rankCandidates(item: item, allItems: allItems, hits: hits)
+            if let best = result.best {
+                self.store.updateAssignmentLink(
+                    itemID: item.id,
+                    in: parentNoteID,
+                    textbookPage: best.pageNum > 0 ? best.pageNum : nil,
+                    slideURL: best.slideURL.isEmpty ? nil : best.slideURL,
+                    problemTitle: best.title
+                )
+                self.webModel.selectSearchHit(best, preferPaper: false)
+            }
+        }
+    }
+
     private func jumpToAssignmentItem(_ item: AssignmentItem, parentNoteID: UUID, openInScratchpad: Bool) {
         guard let parentNote = store.notes.first(where: { $0.id == parentNoteID }) else { return }
         let allItems = parentNote.pdfAssignmentItems ?? []
@@ -2454,6 +2484,17 @@ struct ContentView: View {
             store.select(parentNoteID)
         }
 
+        if let savedURL = item.linkedSlideURL, !savedURL.isEmpty {
+            webModel.openLinkedTextbook(
+                pageNum: item.linkedTextbookPage,
+                slideURL: savedURL,
+                title: item.linkedProblemTitle ?? item.label
+            )
+            let pLabel = (item.linkedTextbookPage ?? 0) > 0 ? "（P\(item.linkedTextbookPage!)）" : ""
+            showToast(openInScratchpad ? "\(item.label)\(pLabel) のルーズリーフ" : "\(item.label)\(pLabel) を開きました")
+            return
+        }
+
         webModel.searchProblemNumber(item.searchQuery) { hits, errMsg in
             if hits.isEmpty {
                 let fallback = errMsg ?? "「\(item.label)」が見つかりませんでした（右画面の教材をご確認ください）"
@@ -2462,6 +2503,13 @@ struct ContentView: View {
             }
             let result = AssignmentMatcher.rankCandidates(item: item, allItems: allItems, hits: hits)
             if let best = result.best {
+                self.store.updateAssignmentLink(
+                    itemID: item.id,
+                    in: parentNoteID,
+                    textbookPage: best.pageNum > 0 ? best.pageNum : nil,
+                    slideURL: best.slideURL.isEmpty ? nil : best.slideURL,
+                    problemTitle: best.title
+                )
                 self.webModel.selectSearchHit(best, preferPaper: false)
                 let chapSuffix = best.snippet.isEmpty ? "" : "（\(best.snippet)）"
                 if openInScratchpad {
@@ -2560,17 +2608,18 @@ struct ContentView: View {
             if assignItems.isEmpty { return "課題" }
             return "\(assignItems.filter(\.isDone).count)/\(assignItems.count)"
         }()
-        // 課題の問題順に並んだルーズリーフシート列
+        // 課題の問題順に並んだルーズリーフシート列（双方向リンク優先）
         let orderedSheets: [NoteItem] = {
             guard hasParentPDF else { return [] }
             var list: [NoteItem] = []
+            var seen = Set<UUID>()
             for item in assignItems {
-                if let match = store.notes.first(where: { $0.returnNoteID == returnID && $0.assignmentItemID == item.id }) {
+                if let match = store.linkedLooseLeaf(for: item, in: returnID), seen.insert(match.id).inserted {
                     list.append(match)
                 }
             }
             let extras = store.notes
-                .filter { $0.returnNoteID == returnID && $0.assignmentItemID == nil }
+                .filter { $0.returnNoteID == returnID && $0.assignmentItemID == nil && !seen.contains($0.id) }
                 .sorted { $0.createdAt < $1.createdAt }
             list.append(contentsOf: extras)
             return list
@@ -2580,28 +2629,7 @@ struct ContentView: View {
         let canSheetNext = sheetIndex + 1 < orderedSheets.count
 
         return HStack(spacing: 8) {
-            Button {
-                store.flush()
-                pendingPasteAfterSwitch = false
-                preserveWorkspaceOnNextSelect = true
-                store.select(returnID)
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "chevron.left")
-                        .font(.subheadline.weight(.bold))
-                    Text(returnTitle)
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                }
-                .padding(.horizontal, 12)
-                .frame(height: 40)
-                .foregroundColor(.primary)
-                .svpGlassCapsule(interactive: true)
-                .contentShape(Capsule())
-            }
-            .buttonStyle(SVPTapButtonStyle())
-
-            // 課題ページ送り（< 1/N > のみシンプルに表示し、タブ一覧・＋は廃止）
+            // 左 1: < 1/N >（ページ送り）
             if hasParentPDF && !orderedSheets.isEmpty {
                 HStack(spacing: 2) {
                     Button {
@@ -2609,10 +2637,12 @@ struct ContentView: View {
                         let target = orderedSheets[sheetIndex - 1]
                         preserveWorkspaceOnNextSelect = true
                         store.select(target.id)
-                        activeAssignmentID = target.assignmentItemID
-                        if let aid = target.assignmentItemID,
-                           let item = assignItems.first(where: { $0.id == aid }) {
+                        let matchedItem = store.linkedAssignment(for: target.id)?.item
+                            ?? target.assignmentItemID.flatMap { aid in assignItems.first(where: { $0.id == aid }) }
+                        activeAssignmentID = matchedItem?.id
+                        if let item = matchedItem {
                             store.setPDFPage(item.pdfPageIndex, for: returnID)
+                            syncTextbookForAssignmentItem(item, parentNoteID: returnID)
                         }
                     } label: {
                         Image(systemName: "chevron.left")
@@ -2635,10 +2665,12 @@ struct ContentView: View {
                         let target = orderedSheets[sheetIndex + 1]
                         preserveWorkspaceOnNextSelect = true
                         store.select(target.id)
-                        activeAssignmentID = target.assignmentItemID
-                        if let aid = target.assignmentItemID,
-                           let item = assignItems.first(where: { $0.id == aid }) {
+                        let matchedItem = store.linkedAssignment(for: target.id)?.item
+                            ?? target.assignmentItemID.flatMap { aid in assignItems.first(where: { $0.id == aid }) }
+                        activeAssignmentID = matchedItem?.id
+                        if let item = matchedItem {
                             store.setPDFPage(item.pdfPageIndex, for: returnID)
+                            syncTextbookForAssignmentItem(item, parentNoteID: returnID)
                         }
                     } label: {
                         Image(systemName: "chevron.right")
@@ -2656,8 +2688,7 @@ struct ContentView: View {
                 .svpGlassCapsule()
             }
 
-            Spacer(minLength: 4)
-
+            // 左 2: 例題136 / 0/23（問題番号・進捗）
             if hasParentPDF {
                 HStack(spacing: 4) {
                     if let active = activeItem {
@@ -2706,7 +2737,9 @@ struct ContentView: View {
                 .svpGlassCapsule()
             }
 
-            // 削除ゴミ箱ボタンは上部ツールバーへ移動済み。ここには「元へ貼付」だけスッキリ残す
+            Spacer(minLength: 4)
+
+            // 右 3: 元へ貼付 ボタン
             Button {
                 pasteScratchpadIntoReturnNote(note: note, returnID: returnID)
             } label: {
@@ -2722,6 +2755,28 @@ struct ContentView: View {
                 .frame(height: 38)
                 .background(svpPasteGreen, in: Capsule())
                 .foregroundColor(.white)
+                .contentShape(Capsule())
+            }
+            .buttonStyle(SVPTapButtonStyle())
+
+            // 右 4: < 課題名（戻るボタン — 左手ペンツール操作の誤タップ防止）
+            Button {
+                store.flush()
+                pendingPasteAfterSwitch = false
+                preserveWorkspaceOnNextSelect = true
+                store.select(returnID)
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "chevron.left")
+                        .font(.subheadline.weight(.bold))
+                    Text(returnTitle)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 40)
+                .foregroundColor(.primary)
+                .svpGlassCapsule(interactive: true)
                 .contentShape(Capsule())
             }
             .buttonStyle(SVPTapButtonStyle())
@@ -4305,6 +4360,7 @@ private struct AssignmentListSheet: View {
     @State private var showAddSheet = false
     @State private var lastDebugLog: String = ""
     @State private var showDebugLog = false
+    @State private var linkingTargetItem: AssignmentItem? = nil
 
     private var note: NoteItem? {
         store.notes.first(where: { $0.id == noteID })
@@ -4401,6 +4457,34 @@ private struct AssignmentListSheet: View {
                         ForEach(visibleItems) { item in
                             assignmentRow(item: item)
                                 .listRowBackground(cardBg)
+                                .contextMenu {
+                                    Button {
+                                        linkingTargetItem = item
+                                    } label: {
+                                        Label("既存ルーズリーフを紐付け…", systemImage: "link")
+                                    }
+                                    if store.linkedLooseLeaf(for: item, in: noteID) != nil {
+                                        Button(role: .destructive) {
+                                            store.unlinkLooseLeaf(fromAssignmentItem: item.id, in: noteID)
+                                        } label: {
+                                            Label("ルーズリーフの紐付けを解除", systemImage: "link.badge.plus")
+                                        }
+                                    }
+                                    if item.linkedTextbookPage != nil || item.linkedSlideURL != nil {
+                                        Button {
+                                            store.updateAssignmentLink(
+                                                itemID: item.id,
+                                                in: noteID,
+                                                textbookPage: nil,
+                                                slideURL: nil,
+                                                problemTitle: nil,
+                                                clearExisting: true
+                                            )
+                                        } label: {
+                                            Label("教材ページのキャッシュをリセット", systemImage: "arrow.counterclockwise")
+                                        }
+                                    }
+                                }
                                 .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                                     Button(role: .destructive) {
                                         store.deleteAssignmentItem(item.id, for: noteID)
@@ -4478,6 +4562,13 @@ private struct AssignmentListSheet: View {
             ) { newItem in
                 store.addAssignmentItem(newItem, for: noteID)
             }
+        }
+        .sheet(item: $linkingTargetItem) { targetItem in
+            LooseLeafLinkPickerSheet(
+                item: targetItem,
+                parentNoteID: noteID,
+                store: store
+            )
         }
     }
 
@@ -4576,6 +4667,13 @@ private struct AssignmentListSheet: View {
             ForEach(hits.prefix(6)) { hit in
                 HStack(spacing: 8) {
                     Button {
+                        store.updateAssignmentLink(
+                            itemID: item.id,
+                            in: noteID,
+                            textbookPage: hit.pageNum > 0 ? hit.pageNum : nil,
+                            slideURL: hit.slideURL.isEmpty ? nil : hit.slideURL,
+                            problemTitle: hit.title
+                        )
                         webModel.selectSearchHit(hit, preferPaper: false)
                         onActivateItem(item.id)
                         if pendingOpenInScratchpad {
@@ -4617,6 +4715,13 @@ private struct AssignmentListSheet: View {
 
                     if !hit.slideURL.isEmpty && hit.pageNum > 0 {
                         Button("紙面") {
+                            store.updateAssignmentLink(
+                                itemID: item.id,
+                                in: noteID,
+                                textbookPage: hit.pageNum > 0 ? hit.pageNum : nil,
+                                slideURL: hit.slideURL.isEmpty ? nil : hit.slideURL,
+                                problemTitle: hit.title
+                            )
                             webModel.selectSearchHit(hit, preferPaper: true)
                             onActivateItem(item.id)
                             if pendingOpenInScratchpad || isFromScratchpad {
@@ -4689,6 +4794,14 @@ private struct AssignmentListSheet: View {
                                     .padding(.vertical, 1)
                                     .background(Color.accentColor.opacity(0.16), in: Capsule())
                             }
+                            if let tp = item.linkedTextbookPage, tp > 0 {
+                                Text("教材P\(tp)")
+                                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                                    .foregroundColor(.teal)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(Color.teal.opacity(0.14), in: Capsule())
+                            }
                             if let hint = item.bookHint, !hint.isEmpty {
                                 Text(hint)
                                     .font(.caption2)
@@ -4720,8 +4833,8 @@ private struct AssignmentListSheet: View {
             .buttonStyle(.plain)
             .disabled(isOpeningItemID != nil)
 
-            // 各問題専用のルーズリーフを開くボタン（作成済／途中バッジ付き）
-            let existingLeaf = store.scratchpad(for: noteID, assignmentItemID: item.id)
+            // 各問題専用のルーズリーフを開くボタン（双方向リンク対応・作成済／途中バッジ付き）
+            let existingLeaf = store.linkedLooseLeaf(for: item, in: noteID)
             let leafHasWork = existingLeaf.map { store.hasStrokes(for: $0.id) } ?? false
             Button {
                 openAssignmentItem(item, openScratchpad: true)
@@ -4848,7 +4961,26 @@ private struct AssignmentListSheet: View {
         // 1) 元の PDF ノートをその問題のページへ即移動（メモ用紙中も裏で揃えるので「元へ貼付」がドンピシャ）
         store.setPDFPage(item.pdfPageIndex, for: noteID)
 
-        // 2) 右の Web 教材で問題番号を検索して、共通マッチャーで種別・単元スコア判定
+        // 2) 保存済みの確定教材リンクがあれば即座にジャンプ、なければ検索して自動保存
+        if let savedURL = item.linkedSlideURL, !savedURL.isEmpty {
+            isOpeningItemID = nil
+            webModel.openLinkedTextbook(
+                pageNum: item.linkedTextbookPage,
+                slideURL: savedURL,
+                title: item.linkedProblemTitle ?? item.label
+            )
+            let pLabel = (item.linkedTextbookPage ?? 0) > 0 ? "（P\(item.linkedTextbookPage!)）" : ""
+            if openScratchpad || isFromScratchpad {
+                onSwitchToScratchpad(item)
+                onOpenedProblem("\(item.label)\(pLabel) のルーズリーフ")
+            } else {
+                onOpenedProblem("\(item.label)\(pLabel) を開きました")
+            }
+            dismiss()
+            return
+        }
+
+        // 3) 右の Web 教材で問題番号を検索して、共通マッチャーで種別・単元スコア判定
         webModel.searchProblemNumber(item.searchQuery) { hits, errMsg in
             self.isOpeningItemID = nil
             if hits.isEmpty {
@@ -4858,6 +4990,13 @@ private struct AssignmentListSheet: View {
 
             let result = AssignmentMatcher.rankCandidates(item: item, allItems: self.allItems, hits: hits)
             if let best = result.best {
+                self.store.updateAssignmentLink(
+                    itemID: item.id,
+                    in: self.noteID,
+                    textbookPage: best.pageNum > 0 ? best.pageNum : nil,
+                    slideURL: best.slideURL.isEmpty ? nil : best.slideURL,
+                    problemTitle: best.title
+                )
                 self.webModel.selectSearchHit(best, preferPaper: false)
                 let chapSuffix = best.snippet.isEmpty ? "" : "（\(best.snippet)）"
                 if openScratchpad || self.isFromScratchpad {
@@ -4870,6 +5009,67 @@ private struct AssignmentListSheet: View {
             } else {
                 self.pendingCandidatesItem = item
                 self.pendingCandidates = result.ranked
+            }
+        }
+    }
+}
+
+private struct LooseLeafLinkPickerSheet: View {
+    let item: AssignmentItem
+    let parentNoteID: UUID
+    @ObservedObject var store: NoteStore
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let candidates = store.availableLooseLeafsForLinking(parentNoteID: parentNoteID)
+        let currentLeafID = store.linkedLooseLeaf(for: item, in: parentNoteID)?.id
+
+        NavigationStack {
+            List {
+                if candidates.isEmpty {
+                    Text("紐付けできるルーズリーフがまだありません")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                } else {
+                    ForEach(candidates) { leaf in
+                        Button {
+                            store.linkLooseLeaf(leaf.id, toAssignmentItem: item.id, in: parentNoteID)
+                            dismiss()
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "note.text")
+                                    .foregroundColor(.teal)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(leaf.title)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundColor(.primary)
+                                        .lineLimit(1)
+                                    if let linked = store.linkedAssignment(for: leaf.id), linked.item.id != item.id {
+                                        Text("現在「\(linked.item.label)」に紐付け中")
+                                            .font(.caption2)
+                                            .foregroundColor(.orange)
+                                    } else if let size = leaf.paperSize {
+                                        Text(size.title)
+                                            .font(.caption2)
+                                            .foregroundColor(.secondary)
+                                    }
+                                }
+                                Spacer()
+                                if leaf.id == currentLeafID {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .foregroundColor(.teal)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("「\(item.label)」に紐付け")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("閉じる") { dismiss() }
+                }
             }
         }
     }
