@@ -433,7 +433,74 @@ private struct NotebookCoverView: View {
     }
 }
 
-// MARK: - GoodNotes 風フォルダアイコンタイル
+// MARK: - GoodNotes 6 風 連続カーブのフォルダアイコン
+
+private struct GoodNotesFolderBackShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let w = rect.width
+        let h = rect.height
+        let r = min(w, h) * 0.13
+        let tabTop: CGFloat = 0
+        let tabEnd = w * 0.34
+        let shoulderEnd = w * 0.45
+        let bodyTop = h * 0.135
+
+        var p = Path()
+        p.move(to: CGPoint(x: 0, y: r))
+        p.addQuadCurve(to: CGPoint(x: r, y: tabTop), control: CGPoint(x: 0, y: tabTop))
+        p.addLine(to: CGPoint(x: tabEnd, y: tabTop))
+        // なめらかな S 字カーブのタブ肩
+        p.addCurve(
+            to: CGPoint(x: shoulderEnd, y: bodyTop),
+            control1: CGPoint(x: tabEnd + w * 0.055, y: tabTop),
+            control2: CGPoint(x: shoulderEnd - w * 0.055, y: bodyTop)
+        )
+        p.addLine(to: CGPoint(x: w - r, y: bodyTop))
+        p.addQuadCurve(to: CGPoint(x: w, y: bodyTop + r), control: CGPoint(x: w, y: bodyTop))
+        p.addLine(to: CGPoint(x: w, y: h - r))
+        p.addQuadCurve(to: CGPoint(x: w - r, y: h), control: CGPoint(x: w, y: h))
+        p.addLine(to: CGPoint(x: r, y: h))
+        p.addQuadCurve(to: CGPoint(x: 0, y: h - r), control: CGPoint(x: 0, y: h))
+        p.closeSubpath()
+        return p
+    }
+}
+
+private struct GoodNotesFolderFrontShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let w = rect.width
+        let h = rect.height
+        let r = min(w, h) * 0.12
+        let lipTop = h * 0.165
+
+        var p = Path()
+        p.move(to: CGPoint(x: 0, y: lipTop + r))
+        p.addQuadCurve(to: CGPoint(x: r, y: lipTop), control: CGPoint(x: 0, y: lipTop))
+        p.addLine(to: CGPoint(x: w - r, y: lipTop))
+        p.addQuadCurve(to: CGPoint(x: w, y: lipTop + r), control: CGPoint(x: w, y: lipTop))
+        p.addLine(to: CGPoint(x: w, y: h - r))
+        p.addQuadCurve(to: CGPoint(x: w - r, y: h), control: CGPoint(x: w, y: h))
+        p.addLine(to: CGPoint(x: r, y: h))
+        p.addQuadCurve(to: CGPoint(x: 0, y: h - r), control: CGPoint(x: 0, y: h))
+        p.closeSubpath()
+        return p
+    }
+}
+
+private extension Color {
+    func lightened(by amount: Double = 0.18) -> Color {
+        let ui = UIColor(self)
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard ui.getRed(&r, green: &g, blue: &b, alpha: &a) else { return self }
+        let t = CGFloat(min(max(amount, 0), 1))
+        return Color(
+            red: Double(r + (1 - r) * t),
+            green: Double(g + (1 - g) * t),
+            blue: Double(b + (1 - b) * t),
+            opacity: Double(a)
+        )
+    }
+}
 
 private struct GoodNotesFolderTile: View {
     let color: Color
@@ -441,51 +508,47 @@ private struct GoodNotesFolderTile: View {
     let isDark: Bool
 
     var body: some View {
-        GeometryReader { geo in
-            let w = geo.size.width
-            let h = geo.size.height
-            let tabH = h * 0.16
-            let bodyTop = tabH * 0.55
+        let topFace = color.lightened(by: isDark ? 0.12 : 0.30)
+        let midFace = color.lightened(by: isDark ? 0.04 : 0.18)
+        let backLip = color.darkened(by: isDark ? 0.12 : 0.02)
 
-            ZStack(alignment: .topLeading) {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(color.darkened(by: 0.14))
-                    .frame(width: w * 0.42, height: tabH * 1.45)
-                    .padding(.leading, 2)
+        ZStack {
+            GoodNotesFolderBackShape()
+                .fill(
+                    LinearGradient(
+                        colors: [backLip.lightened(by: 0.06), backLip.darkened(by: 0.08)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .shadow(
+                    color: Color.black.opacity(isDark ? 0.36 : 0.10),
+                    radius: isDark ? 8 : 6,
+                    x: 0,
+                    y: 4
+                )
 
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(isDark ? Color(white: 0.82) : Color.white)
-                    .frame(width: w * 0.86, height: h * 0.25)
-                    .offset(x: w * 0.07, y: bodyTop - 3)
-
-                ZStack(alignment: .bottomTrailing) {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(
+            GoodNotesFolderFrontShape()
+                .fill(
+                    LinearGradient(
+                        colors: [topFace, midFace],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .overlay(
+                    GoodNotesFolderFrontShape()
+                        .stroke(
                             LinearGradient(
-                                colors: [color.opacity(0.95), color.darkened(by: 0.08)],
+                                colors: [Color.white.opacity(isDark ? 0.34 : 0.55), Color.white.opacity(0.06)],
                                 startPoint: .top,
                                 endPoint: .bottom
-                            )
+                            ),
+                            lineWidth: 0.9
                         )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.24), lineWidth: 0.75)
-                        )
-                        .shadow(color: Color.black.opacity(isDark ? 0.32 : 0.12), radius: 6, x: 0, y: 3)
-
-                    Text("\(count)")
-                        .font(.caption2.weight(.bold))
-                        .foregroundColor(.white.opacity(0.92))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(Color.black.opacity(0.20), in: Capsule())
-                        .padding(8)
-                }
-                .frame(width: w, height: h - bodyTop)
-                .offset(y: bodyTop)
-            }
+                )
         }
-        .aspectRatio(1.18, contentMode: .fit)
+        .aspectRatio(1.22, contentMode: .fit)
     }
 }
 
@@ -1200,9 +1263,13 @@ struct LibraryView: View {
             Button {
                 setCurrentFolder(folder.id)
             } label: {
-                GoodNotesFolderTile(color: color, count: count, isDark: effectiveIsDark)
-                    .padding(.top, 18)
-                    .padding(.horizontal, 4)
+                Color.clear
+                    .aspectRatio(0.76, contentMode: .fit)
+                    .overlay(alignment: .bottom) {
+                        GoodNotesFolderTile(color: color, count: count, isDark: effectiveIsDark)
+                            .padding(.horizontal, 3)
+                            .padding(.bottom, 6)
+                    }
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
