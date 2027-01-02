@@ -246,6 +246,7 @@ struct ContentView: View {
     @StateObject private var webModel = WebViewModel()
     @ObservedObject private var toolPicker = CanvasToolPicker.shared
     @ObservedObject private var settings = AppSettingsStore.shared
+    @ObservedObject private var driveSync = GoogleDriveSyncManager.shared
 
     @State private var splitCanvas = CanvasController()
     @State private var overlayCanvas = CanvasController()
@@ -309,6 +310,8 @@ struct ContentView: View {
     @State private var showPDFImporter = false
     @State private var showAssignmentSheet = false
     @State private var activeAssignmentID: UUID? = nil
+    /// 直前にその親 PDF のルーズリーフから戻ってきた文脈（「次」押下時に次問題のルーズリーフを自動で開くため）。
+    @State private var lastScratchpadReturnContext: (parentNoteID: UUID, assignmentItemID: UUID?)? = nil
     @State private var pendingAutoAssignment: (item: AssignmentItem, parentNoteID: UUID)? = nil
     /// 待機タイムアウトの識別用トークン（古いタイムアウトが新しい待機を誤って解除しないようにする）。
     @State private var pendingAutoAssignmentToken: Int = 0
@@ -457,6 +460,9 @@ struct ContentView: View {
                         store.select(targetID)
                         let openedTarget = store.notes.first(where: { $0.id == targetID })
                         activeAssignmentID = openedTarget?.assignmentItemID
+                        if openedTarget?.isScratchpad != true {
+                            lastScratchpadReturnContext = nil
+                        }
                         applyOpenedNoteContext(for: targetID)
                         withAnimation(.spring(response: 0.32, dampingFraction: 0.92)) {
                             showLibrary = false
@@ -503,8 +509,36 @@ struct ContentView: View {
         .ignoresSafeArea(.container, edges: .bottom)
         .background(effectiveIsDark ? svpKeynoteDarkBg : svpStudioLightBg)
         .onAppear {
+            store.onDataSaved = { [weak store] in
+                guard let store = store else { return }
+                driveSync.notifyLocalDataChanged(store: store)
+            }
+            driveSync.onRemoteBackupRestored = { summary in
+                if let currentID = store.selectedNoteID,
+                   !store.notes.contains(where: { $0.id == currentID }) {
+                    store.selectedNoteID = store.notes.first?.id
+                    if store.notes.isEmpty {
+                        showLibrary = true
+                    }
+                }
+                toolPicker.refresh()
+                showToast("Drive から他端末の更新を反映しました（\(summary.noteCount)件）")
+            }
+            driveSync.onAutoSyncNotice = { msg in
+                showToast(msg)
+            }
+            if driveSync.isSignedIn {
+                driveSync.startAutoSyncLoop(store: store)
+            }
             if showLibrary {
                 toolPicker.setSuspended(true)
+            }
+        }
+        .onChange(of: driveSync.isSignedIn) { signedIn in
+            if signedIn {
+                driveSync.startAutoSyncLoop(store: store)
+            } else {
+                driveSync.stopAutoSyncLoop()
             }
         }
         .onChange(of: showLibrary) { isLib in
@@ -533,8 +567,13 @@ struct ContentView: View {
         .onChange(of: scenePhase) { newPhase in
             if newPhase != .active {
                 store.flush()
+                driveSync.stopAutoSyncLoop()
+                driveSync.flushAutoUploadIfNeeded(from: store)
             } else {
                 toolPicker.refresh()
+                if driveSync.isSignedIn {
+                    driveSync.startAutoSyncLoop(store: store)
+                }
             }
         }
         .onChange(of: webModel.currentURLString) { newValue in
@@ -551,6 +590,12 @@ struct ContentView: View {
             guard !isStandaloneWebOnly && !showLibrary else { return }
             if !pendingPasteAfterSwitch {
                 pendingPasteCompletion = nil
+            }
+            if let ctx = lastScratchpadReturnContext {
+                let targetNote = store.notes.first(where: { $0.id == newID })
+                if newID != ctx.parentNoteID && targetNote?.returnNoteID != ctx.parentNoteID {
+                    lastScratchpadReturnContext = nil
+                }
             }
             if let pending = pendingAutoAssignment {
                 let targetNote = store.notes.first(where: { $0.id == newID })
@@ -2372,8 +2417,19 @@ struct ContentView: View {
                     .buttonStyle(SVPTapButtonStyle())
 
                     if let nextItem = nextPDFTarget {
+                        let shouldOpenNextInScratchpad: Bool = {
+                            guard let ctx = lastScratchpadReturnContext, ctx.parentNoteID == note.id else { return false }
+                            if let ctxItemID = ctx.assignmentItemID, let aid = activeAssignmentID {
+                                return ctxItemID == aid
+                            }
+                            return true
+                        }()
                         Button {
-                            jumpToAssignmentItem(nextItem, parentNoteID: note.id, openInScratchpad: false)
+                            jumpToAssignmentItem(
+                                nextItem,
+                                parentNoteID: note.id,
+                                openInScratchpad: shouldOpenNextInScratchpad
+                            )
                         } label: {
                             HStack(spacing: 3) {
                                 Text("次")
@@ -2390,7 +2446,7 @@ struct ContentView: View {
                         }
                         .buttonStyle(SVPTapButtonStyle())
                         .padding(.trailing, 4)
-                        .accessibilityLabel("次の問題 \(nextItem.label) へ移動")
+                        .accessibilityLabel(shouldOpenNextInScratchpad ? "次の問題 \(nextItem.label) のルーズリーフへ移動" : "次の問題 \(nextItem.label) へ移動")
                     }
                 }
                 .padding(.horizontal, nextPDFTarget == nil ? 0 : 4)
@@ -2621,6 +2677,7 @@ struct ContentView: View {
             )
             store.setWorkspaceMode(preservedMode, for: leafID)
         } else {
+            lastScratchpadReturnContext = nil
             store.select(parentNoteID)
         }
 
@@ -2694,6 +2751,19 @@ struct ContentView: View {
         }
     }
 
+    private func markReturnedFromScratchpad(_ scratchpad: NoteItem, to parentID: UUID) {
+        let linkedItemID = scratchpad.assignmentItemID
+            ?? activeAssignmentID
+            ?? store.linkedAssignment(for: scratchpad.id)?.item.id
+        if let itemID = linkedItemID,
+           store.notes.first(where: { $0.id == parentID })?.pdfAssignmentItems?.contains(where: { $0.id == itemID }) == true {
+            activeAssignmentID = itemID
+            lastScratchpadReturnContext = (parentNoteID: parentID, assignmentItemID: itemID)
+        } else {
+            lastScratchpadReturnContext = (parentNoteID: parentID, assignmentItemID: nil)
+        }
+    }
+
     private func openScratchpadFromCurrentNote() {
         guard let current = store.selectedNote else { return }
         if let returnID = current.returnNoteID,
@@ -2701,6 +2771,7 @@ struct ContentView: View {
             store.flush()
             pendingPasteAfterSwitch = false
             preserveWorkspaceOnNextSelect = true
+            markReturnedFromScratchpad(current, to: returnID)
             store.select(returnID)
             return
         }
@@ -2770,6 +2841,7 @@ struct ContentView: View {
         } else {
             pendingPasteCompletion = nil
         }
+        markReturnedFromScratchpad(note, to: returnID)
         store.select(returnID)
         showToast("貼る範囲をドラッグして離してください")
     }
@@ -2945,6 +3017,7 @@ struct ContentView: View {
                 store.flush()
                 pendingPasteAfterSwitch = false
                 preserveWorkspaceOnNextSelect = true
+                markReturnedFromScratchpad(note, to: returnID)
                 store.select(returnID)
             } label: {
                 HStack(spacing: 4) {
@@ -4121,6 +4194,7 @@ private struct SettingsSheet: View {
     @State private var showBackupImporter: Bool = false
     @State private var pendingRestoreURL: URL? = nil
     @State private var pendingRestoreSummary: BackupSummary? = nil
+    @State private var pendingRestoreIsFromDrive: Bool = false
     @State private var backupAlertTitle: String = ""
     @State private var backupAlertMessage: String = ""
     @State private var showBackupAlert: Bool = false
@@ -4216,6 +4290,15 @@ private struct SettingsSheet: View {
                         }
                         .padding(.vertical, 2)
 
+                        Toggle("自動同期（保存時／他端末更新を反映）", isOn: $driveSync.autoSyncEnabled)
+                            .font(.subheadline)
+
+                        if let autoStatus = driveSync.autoSyncStatus {
+                            Text(autoStatus)
+                                .font(.caption)
+                                .foregroundColor(driveSync.hasConflict ? .orange : .secondary)
+                        }
+
                         Button {
                             Task {
                                 await driveSync.uploadBackup(from: store)
@@ -4234,6 +4317,7 @@ private struct SettingsSheet: View {
                         Button {
                             Task {
                                 if let result = await driveSync.downloadLatestBackup(inspectWith: store) {
+                                    pendingRestoreIsFromDrive = true
                                     pendingRestoreURL = result.url
                                     pendingRestoreSummary = result.summary
                                 }
@@ -4445,13 +4529,19 @@ private struct SettingsSheet: View {
                 Button("キャンセル", role: .cancel) {
                     pendingRestoreSummary = nil
                     pendingRestoreURL = nil
+                    pendingRestoreIsFromDrive = false
                 }
                 Button("復元して置き換える", role: .destructive) {
                     guard let url = pendingRestoreURL else { return }
+                    let fromDrive = pendingRestoreIsFromDrive
                     pendingRestoreSummary = nil
                     pendingRestoreURL = nil
+                    pendingRestoreIsFromDrive = false
                     do {
                         let restored = try store.restoreBackupArchive(at: url)
+                        if fromDrive {
+                            driveSync.markDidRestoreFromRemote()
+                        }
                         backupAlertTitle = "復元完了"
                         backupAlertMessage = "ノート \(restored.noteCount) 冊・フォルダ \(restored.folderCount) 個（\(formatByteSize(restored.totalBytes))）を復元しました！"
                         showBackupAlert = true

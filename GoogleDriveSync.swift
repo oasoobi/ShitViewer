@@ -82,11 +82,24 @@ final class GoogleDriveSyncManager: ObservableObject {
         static let lastSync = "\(AppConfig.storageKeyPrefix).driveLastSync"
         static let remoteFileID = "\(AppConfig.storageKeyPrefix).driveRemoteFileID"
         static let folderID = "\(AppConfig.storageKeyPrefix).driveFolderID"
+        static let autoSyncEnabled = "\(AppConfig.storageKeyPrefix).driveAutoSyncEnabled"
+        static let lastKnownRemoteModified = "\(AppConfig.storageKeyPrefix).driveLastKnownRemoteModified"
+        static let lastKnownRemoteMD5 = "\(AppConfig.storageKeyPrefix).driveLastKnownRemoteMD5"
+        static let hasLocalUnsyncedChanges = "\(AppConfig.storageKeyPrefix).driveHasLocalUnsyncedChanges"
+    }
+
+    private struct RemoteFileMeta {
+        let id: String
+        let modifiedTime: Date?
+        let sizeBytes: Int64?
+        let md5Checksum: String?
     }
 
     private let folderName = "StudyViewer"
     private let backupFileName = "StudyViewer-Latest.zip"
     private let scope = "https://www.googleapis.com/auth/drive.file"
+    private let autoUploadDebounceSeconds: UInt64 = 4_000_000_000
+    private let autoPullIntervalSeconds: UInt64 = 30_000_000_000
 
     @Published var clientID: String = "" {
         didSet {
@@ -99,26 +112,63 @@ final class GoogleDriveSyncManager: ObservableObject {
         }
     }
 
+    @Published var autoSyncEnabled: Bool = true {
+        didSet {
+            UserDefaults.standard.set(autoSyncEnabled, forKey: Keys.autoSyncEnabled)
+            if !autoSyncEnabled {
+                autoUploadTask?.cancel()
+                autoUploadTask = nil
+            }
+        }
+    }
+
     @Published private(set) var isSignedIn: Bool = false
     @Published private(set) var userEmail: String? = nil
     @Published private(set) var isWorking: Bool = false
     @Published private(set) var lastSyncDate: Date? = nil
     @Published private(set) var lastRemoteModified: Date? = nil
     @Published private(set) var lastRemoteSizeBytes: Int64? = nil
+    @Published private(set) var hasLocalUnsyncedChanges: Bool = false
+    @Published private(set) var hasConflict: Bool = false
+    @Published private(set) var autoSyncStatus: String? = nil
     @Published var statusMessage: String? = nil
     @Published var errorMessage: String? = nil
 
+    /// 他端末の更新を自動反映したときに UI へ通知するコールバック。
+    var onRemoteBackupRestored: ((BackupSummary) -> Void)? = nil
+    /// 競合や自動同期イベントの軽量トースト通知。
+    var onAutoSyncNotice: ((String) -> Void)? = nil
+
     private var authSession: ASWebAuthenticationSession?
+    private var autoUploadTask: Task<Void, Never>? = nil
+    private var autoPullLoopTask: Task<Void, Never>? = nil
+    private var localChangeGeneration: Int = 0
+    private var pendingFollowUpUpload: Bool = false
+    private var lastKnownRemoteModified: Date? = nil
+    private var lastKnownRemoteMD5: String? = nil
+    private var lastConflictNotifiedMarker: String? = nil
 
     private init() {
         clientID = DriveKeychain.load(for: Keys.clientID) ?? ""
         userEmail = DriveKeychain.load(for: Keys.userEmail)
         let hasToken = (DriveKeychain.load(for: Keys.refreshToken) != nil) || (DriveKeychain.load(for: Keys.accessToken) != nil)
         isSignedIn = hasToken
+        if UserDefaults.standard.object(forKey: Keys.autoSyncEnabled) != nil {
+            autoSyncEnabled = UserDefaults.standard.bool(forKey: Keys.autoSyncEnabled)
+        } else {
+            autoSyncEnabled = true
+        }
+        hasLocalUnsyncedChanges = UserDefaults.standard.bool(forKey: Keys.hasLocalUnsyncedChanges)
         let ts = UserDefaults.standard.double(forKey: Keys.lastSync)
         if ts > 0 {
             lastSyncDate = Date(timeIntervalSince1970: ts)
         }
+        let remoteTS = UserDefaults.standard.double(forKey: Keys.lastKnownRemoteModified)
+        if remoteTS > 0 {
+            lastKnownRemoteModified = Date(timeIntervalSince1970: remoteTS)
+            lastRemoteModified = lastKnownRemoteModified
+        }
+        lastKnownRemoteMD5 = UserDefaults.standard.string(forKey: Keys.lastKnownRemoteMD5)
     }
 
     var trimmedClientID: String {
@@ -236,12 +286,280 @@ final class GoogleDriveSyncManager: ObservableObject {
         DriveKeychain.delete(for: Keys.userEmail)
         UserDefaults.standard.removeObject(forKey: Keys.remoteFileID)
         UserDefaults.standard.removeObject(forKey: Keys.folderID)
+        UserDefaults.standard.removeObject(forKey: Keys.lastKnownRemoteModified)
+        UserDefaults.standard.removeObject(forKey: Keys.lastKnownRemoteMD5)
+        UserDefaults.standard.removeObject(forKey: Keys.hasLocalUnsyncedChanges)
+        autoUploadTask?.cancel()
+        autoUploadTask = nil
+        stopAutoSyncLoop()
         isSignedIn = false
         userEmail = nil
         lastRemoteModified = nil
         lastRemoteSizeBytes = nil
+        lastKnownRemoteModified = nil
+        lastKnownRemoteMD5 = nil
+        hasLocalUnsyncedChanges = false
+        hasConflict = false
+        autoSyncStatus = nil
+        lastConflictNotifiedMarker = nil
         statusMessage = "ログアウトしました（Drive 上のファイルは削除されていません）。"
         errorMessage = nil
+    }
+
+    // MARK: 自動同期（保存時アップロード ＆ 他端末更新の自動取り込み）
+
+    func notifyLocalDataChanged(store: NoteStore) {
+        guard isSignedIn else { return }
+        localChangeGeneration &+= 1
+        setUnsyncedChanges(true)
+        guard autoSyncEnabled else { return }
+
+        autoUploadTask?.cancel()
+        autoUploadTask = Task { [weak self, weak store] in
+            do {
+                try await Task.sleep(nanoseconds: self?.autoUploadDebounceSeconds ?? 4_000_000_000)
+            } catch {
+                return
+            }
+            guard let self = self, let store = store, !Task.isCancelled else { return }
+            await self.performAutoUpload(from: store)
+        }
+    }
+
+    func flushAutoUploadIfNeeded(from store: NoteStore) {
+        guard isSignedIn, autoSyncEnabled, hasLocalUnsyncedChanges else { return }
+        autoUploadTask?.cancel()
+        autoUploadTask = nil
+
+        var bgTaskID: UIBackgroundTaskIdentifier = .invalid
+        bgTaskID = UIApplication.shared.beginBackgroundTask(withName: "StudyViewerDriveAutoSync") {
+            if bgTaskID != .invalid {
+                UIApplication.shared.endBackgroundTask(bgTaskID)
+                bgTaskID = .invalid
+            }
+        }
+        Task { [weak self, weak store] in
+            defer {
+                if bgTaskID != .invalid {
+                    UIApplication.shared.endBackgroundTask(bgTaskID)
+                }
+            }
+            guard let self = self, let store = store else { return }
+            await self.performAutoUpload(from: store)
+        }
+    }
+
+    func startAutoSyncLoop(store: NoteStore) {
+        autoPullLoopTask?.cancel()
+        autoPullLoopTask = Task { [weak self, weak store] in
+            guard let self = self, let store = store else { return }
+            // 起動・復帰直後に 1 回チェック
+            if self.isSignedIn && self.autoSyncEnabled {
+                await self.syncFromRemoteIfNewer(into: store)
+                if self.hasLocalUnsyncedChanges && !self.hasConflict {
+                    await self.performAutoUpload(from: store)
+                }
+            }
+            while !Task.isCancelled {
+                do {
+                    try await Task.sleep(nanoseconds: self.autoPullIntervalSeconds)
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled else { return }
+                guard self.isSignedIn && self.autoSyncEnabled else { continue }
+                await self.syncFromRemoteIfNewer(into: store)
+            }
+        }
+    }
+
+    func stopAutoSyncLoop() {
+        autoPullLoopTask?.cancel()
+        autoPullLoopTask = nil
+    }
+
+    func markDidRestoreFromRemote() {
+        setUnsyncedChanges(false)
+        hasConflict = false
+        lastConflictNotifiedMarker = nil
+        if let mod = lastRemoteModified {
+            persistKnownRemote(modified: mod, md5: lastKnownRemoteMD5)
+        }
+        let now = Date()
+        lastSyncDate = now
+        UserDefaults.standard.set(now.timeIntervalSince1970, forKey: Keys.lastSync)
+    }
+
+    private func setUnsyncedChanges(_ value: Bool) {
+        hasLocalUnsyncedChanges = value
+        UserDefaults.standard.set(value, forKey: Keys.hasLocalUnsyncedChanges)
+    }
+
+    private func persistKnownRemote(modified: Date?, md5: String?) {
+        if let modified = modified {
+            lastKnownRemoteModified = modified
+            lastRemoteModified = modified
+            UserDefaults.standard.set(modified.timeIntervalSince1970, forKey: Keys.lastKnownRemoteModified)
+        }
+        if let md5 = md5, !md5.isEmpty {
+            lastKnownRemoteMD5 = md5
+            UserDefaults.standard.set(md5, forKey: Keys.lastKnownRemoteMD5)
+        }
+    }
+
+    private func remoteDiffersFromKnown(_ meta: RemoteFileMeta) -> Bool {
+        if let remoteMD5 = meta.md5Checksum, !remoteMD5.isEmpty,
+           let knownMD5 = lastKnownRemoteMD5, !knownMD5.isEmpty {
+            return remoteMD5 != knownMD5
+        }
+        if let remoteMod = meta.modifiedTime {
+            guard let knownMod = lastKnownRemoteModified else { return true }
+            return abs(remoteMod.timeIntervalSince(knownMod)) > 1.5
+        }
+        return false
+    }
+
+    private func remoteConflictMarker(_ meta: RemoteFileMeta) -> String {
+        if let md5 = meta.md5Checksum, !md5.isEmpty { return md5 }
+        if let mod = meta.modifiedTime { return String(Int(mod.timeIntervalSince1970)) }
+        return meta.id
+    }
+
+    private func performAutoUpload(from store: NoteStore) async {
+        guard isSignedIn, autoSyncEnabled else { return }
+        if isWorking {
+            pendingFollowUpUpload = true
+            return
+        }
+
+        let startGen = localChangeGeneration
+        let isLocalEmpty = store.notes.isEmpty && store.folders.isEmpty
+        isWorking = true
+        autoSyncStatus = "Drive へ自動同期中…"
+        defer {
+            isWorking = false
+            if pendingFollowUpUpload && isSignedIn && autoSyncEnabled && !hasConflict {
+                pendingFollowUpUpload = false
+                notifyLocalDataChanged(store: store)
+            } else {
+                pendingFollowUpUpload = false
+            }
+        }
+
+        do {
+            let token = try await validAccessToken()
+            let folderID = try await ensureFolderID(token: token)
+            let remoteMeta = try await fetchBackupFileMeta(in: folderID, token: token)
+
+            if isLocalEmpty, remoteMeta != nil {
+                // 空の端末で Drive 上のデータを上書きしない
+                setUnsyncedChanges(false)
+                autoSyncStatus = nil
+                return
+            }
+            if let meta = remoteMeta, remoteDiffersFromKnown(meta) {
+                hasConflict = true
+                let marker = remoteConflictMarker(meta)
+                autoSyncStatus = "他端末で更新があります（自動上書きを保留中）"
+                if lastConflictNotifiedMarker != marker {
+                    lastConflictNotifiedMarker = marker
+                    onAutoSyncNotice?("他端末の更新を検出しました（設定→Google ドライブ同期から確認）")
+                }
+                return
+            }
+
+            let built = try store.createBackupArchiveData()
+            let uploaded = try await uploadArchiveData(
+                built.data,
+                existingFileID: remoteMeta?.id,
+                folderID: folderID,
+                token: token
+            )
+            persistKnownRemote(modified: uploaded.modifiedTime, md5: uploaded.md5Checksum)
+            lastRemoteSizeBytes = uploaded.sizeBytes ?? Int64(built.data.count)
+            let now = Date()
+            lastSyncDate = now
+            store.lastBackupDate = now
+            UserDefaults.standard.set(now.timeIntervalSince1970, forKey: Keys.lastSync)
+            hasConflict = false
+            lastConflictNotifiedMarker = nil
+            autoSyncStatus = "自動同期済み"
+            if localChangeGeneration == startGen {
+                setUnsyncedChanges(false)
+            } else {
+                pendingFollowUpUpload = true
+            }
+        } catch {
+            // オフライン等の自動同期エラーは作業の邪魔にならないよう静かに保留する
+            autoSyncStatus = "自動同期を保留中（次回保存または復帰時に再試行）"
+        }
+    }
+
+    func syncFromRemoteIfNewer(into store: NoteStore) async {
+        guard isSignedIn, autoSyncEnabled, !isWorking else { return }
+        let startGen = localChangeGeneration
+        let isLocalEmpty = store.notes.isEmpty && store.folders.isEmpty
+
+        do {
+            let token = try await validAccessToken()
+            guard let folderID = try await findFolderID(token: token),
+                  let meta = try await fetchBackupFileMeta(in: folderID, token: token) else {
+                return
+            }
+            guard remoteDiffersFromKnown(meta) else {
+                if hasConflict {
+                    hasConflict = false
+                    lastConflictNotifiedMarker = nil
+                }
+                return
+            }
+
+            let isFirstRemoteBaseline = (lastKnownRemoteModified == nil && (lastKnownRemoteMD5 ?? "").isEmpty)
+            // 初回接続時にこの端末にもデータがある場合、または未同期のローカル変更がある場合は自動上書きしない
+            if !isLocalEmpty && (hasLocalUnsyncedChanges || isFirstRemoteBaseline) {
+                hasConflict = true
+                let marker = remoteConflictMarker(meta)
+                autoSyncStatus = isFirstRemoteBaseline
+                    ? "Drive に既存バックアップがあります（設定から復元または同期で基準を確定）"
+                    : "他端末の更新があります（設定から確認してください）"
+                if lastConflictNotifiedMarker != marker {
+                    lastConflictNotifiedMarker = marker
+                    onAutoSyncNotice?(isFirstRemoteBaseline
+                        ? "Drive に既存バックアップがあります（設定→Drive同期から確認）"
+                        : "他端末の更新を検出しました（設定→Google ドライブ同期から確認）")
+                }
+                return
+            }
+
+            isWorking = true
+            autoSyncStatus = "他端末の更新を取り込み中…"
+            defer { isWorking = false }
+
+            let tempURL = try await downloadFileData(fileID: meta.id, token: token)
+            defer { try? FileManager.default.removeItem(at: tempURL) }
+
+            // ダウンロード中にローカルで編集が走ったら上書きを中止する
+            guard localChangeGeneration == startGen && (!hasLocalUnsyncedChanges || isLocalEmpty) else {
+                hasConflict = true
+                autoSyncStatus = "他端末の更新がありますが、編集中だったため取り込みを保留しました"
+                return
+            }
+
+            let summary = try store.restoreBackupArchive(at: tempURL)
+            persistKnownRemote(modified: meta.modifiedTime, md5: meta.md5Checksum)
+            lastRemoteSizeBytes = meta.sizeBytes
+            setUnsyncedChanges(false)
+            hasConflict = false
+            lastConflictNotifiedMarker = nil
+            let now = Date()
+            lastSyncDate = now
+            store.lastBackupDate = now
+            UserDefaults.standard.set(now.timeIntervalSince1970, forKey: Keys.lastSync)
+            autoSyncStatus = "他端末の更新を自動反映しました"
+            onRemoteBackupRestored?(summary)
+        } catch {
+            // バックグラウンド確認・取得の失敗はサイレントに次回再試行
+        }
     }
 
     // MARK: アップロード / 復元 / 確認
@@ -251,6 +569,9 @@ final class GoogleDriveSyncManager: ObservableObject {
             errorMessage = "先に Google ドライブへ接続してください。"
             return
         }
+        autoUploadTask?.cancel()
+        autoUploadTask = nil
+        let startGen = localChangeGeneration
         isWorking = true
         errorMessage = nil
         statusMessage = nil
@@ -260,62 +581,26 @@ final class GoogleDriveSyncManager: ObservableObject {
             let token = try await validAccessToken()
             let built = try store.createBackupArchiveData()
             let folderID = try await ensureFolderID(token: token)
-            let existingFileID = try await findBackupFileID(in: folderID, token: token)
-
-            let meta: [String: Any]
-            let url: URL
-            let method: String
-            if let fid = existingFileID {
-                meta = ["name": backupFileName]
-                url = URL(string: "https://www.googleapis.com/upload/drive/v3/files/\(fid)?uploadType=multipart&fields=id,modifiedTime,size")!
-                method = "PATCH"
-            } else {
-                meta = [
-                    "name": backupFileName,
-                    "parents": [folderID],
-                    "mimeType": "application/zip"
-                ]
-                url = URL(string: "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,modifiedTime,size")!
-                method = "POST"
-            }
-
-            let boundary = "StudyViewerBoundary-\(UUID().uuidString)"
-            var body = Data()
-            body.append("--\(boundary)\r\n".data(using: .utf8)!)
-            body.append("Content-Type: application/json; charset=UTF-8\r\n\r\n".data(using: .utf8)!)
-            body.append(try JSONSerialization.data(withJSONObject: meta))
-            body.append("\r\n--\(boundary)\r\n".data(using: .utf8)!)
-            body.append("Content-Type: application/zip\r\n\r\n".data(using: .utf8)!)
-            body.append(built.data)
-            body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
-
-            var req = URLRequest(url: url)
-            req.httpMethod = method
-            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-            req.setValue("multipart/related; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-            req.httpBody = body
-
-            let (data, resp) = try await URLSession.shared.data(for: req)
-            try Self.checkHTTP(resp, data: data)
-
-            if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                if let fid = obj["id"] as? String {
-                    UserDefaults.standard.set(fid, forKey: Keys.remoteFileID)
-                }
-                if let modStr = obj["modifiedTime"] as? String {
-                    lastRemoteModified = Self.parseISO8601(modStr)
-                }
-                if let sizeStr = obj["size"] as? String, let sz = Int64(sizeStr) {
-                    lastRemoteSizeBytes = sz
-                } else {
-                    lastRemoteSizeBytes = Int64(built.data.count)
-                }
-            }
+            let existingMeta = try await fetchBackupFileMeta(in: folderID, token: token)
+            let uploaded = try await uploadArchiveData(
+                built.data,
+                existingFileID: existingMeta?.id,
+                folderID: folderID,
+                token: token
+            )
+            persistKnownRemote(modified: uploaded.modifiedTime, md5: uploaded.md5Checksum)
+            lastRemoteSizeBytes = uploaded.sizeBytes ?? Int64(built.data.count)
 
             let now = Date()
             lastSyncDate = now
             store.lastBackupDate = now
             UserDefaults.standard.set(now.timeIntervalSince1970, forKey: Keys.lastSync)
+            hasConflict = false
+            lastConflictNotifiedMarker = nil
+            autoSyncStatus = "自動同期済み"
+            if localChangeGeneration == startGen {
+                setUnsyncedChanges(false)
+            }
             statusMessage = "Google ドライブへ同期しました！（\(ByteCountFormatter.string(fromByteCount: Int64(built.data.count), countStyle: .file))）"
         } catch {
             errorMessage = error.localizedDescription
@@ -335,22 +620,13 @@ final class GoogleDriveSyncManager: ObservableObject {
         do {
             let token = try await validAccessToken()
             let folderID = try await ensureFolderID(token: token)
-            guard let fileID = try await findBackupFileID(in: folderID, token: token) else {
+            guard let meta = try await fetchBackupFileMeta(in: folderID, token: token) else {
                 throw DriveSyncError.noBackupFound
             }
-
-            let url = URL(string: "https://www.googleapis.com/drive/v3/files/\(fileID)?alt=media")!
-            var req = URLRequest(url: url)
-            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-
-            let (data, resp) = try await URLSession.shared.data(for: req)
-            try Self.checkHTTP(resp, data: data)
-
-            let tempURL = FileManager.default.temporaryDirectory
-                .appendingPathComponent("drive-restore-\(UUID().uuidString).zip")
-            try data.write(to: tempURL, options: .atomic)
-
+            let tempURL = try await downloadFileData(fileID: meta.id, token: token)
             let summary = try store.inspectBackupArchive(at: tempURL)
+            persistKnownRemote(modified: meta.modifiedTime, md5: meta.md5Checksum)
+            lastRemoteSizeBytes = meta.sizeBytes
             return (tempURL, summary)
         } catch {
             errorMessage = error.localizedDescription
@@ -362,32 +638,99 @@ final class GoogleDriveSyncManager: ObservableObject {
         guard isSignedIn else { return }
         do {
             let token = try await validAccessToken()
-            guard let folderID = try await findFolderID(token: token) else {
+            guard let folderID = try await findFolderID(token: token),
+                  let meta = try await fetchBackupFileMeta(in: folderID, token: token) else {
                 lastRemoteModified = nil
                 lastRemoteSizeBytes = nil
                 return
             }
-            guard let fileID = try await findBackupFileID(in: folderID, token: token) else {
-                lastRemoteModified = nil
-                lastRemoteSizeBytes = nil
-                return
-            }
-            let url = URL(string: "https://www.googleapis.com/drive/v3/files/\(fileID)?fields=id,modifiedTime,size")!
-            var req = URLRequest(url: url)
-            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-            let (data, resp) = try await URLSession.shared.data(for: req)
-            try Self.checkHTTP(resp, data: data)
-            if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                if let modStr = obj["modifiedTime"] as? String {
-                    lastRemoteModified = Self.parseISO8601(modStr)
-                }
-                if let sizeStr = obj["size"] as? String {
-                    lastRemoteSizeBytes = Int64(sizeStr)
-                }
+            lastRemoteModified = meta.modifiedTime
+            lastRemoteSizeBytes = meta.sizeBytes
+            if let md5 = meta.md5Checksum, !md5.isEmpty, lastKnownRemoteMD5 == nil {
+                // 初回のみ既存基準を取り込む（直後に手動判断できるように）
+            } else if remoteDiffersFromKnown(meta), hasLocalUnsyncedChanges {
+                hasConflict = true
             }
         } catch {
             // バックグラウンド確認の失敗は UI に邪魔なエラーを出さない
         }
+    }
+
+    private func uploadArchiveData(
+        _ archiveData: Data,
+        existingFileID: String?,
+        folderID: String,
+        token: String
+    ) async throws -> RemoteFileMeta {
+        let meta: [String: Any]
+        let url: URL
+        let method: String
+        if let fid = existingFileID {
+            meta = ["name": backupFileName]
+            url = URL(string: "https://www.googleapis.com/upload/drive/v3/files/\(fid)?uploadType=multipart&fields=id,modifiedTime,size,md5Checksum")!
+            method = "PATCH"
+        } else {
+            meta = [
+                "name": backupFileName,
+                "parents": [folderID],
+                "mimeType": "application/zip"
+            ]
+            url = URL(string: "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,modifiedTime,size,md5Checksum")!
+            method = "POST"
+        }
+
+        let boundary = "StudyViewerBoundary-\(UUID().uuidString)"
+        var body = Data()
+        body.append("--\(boundary)\r\n".data(using: .utf8)!)
+        body.append("Content-Type: application/json; charset=UTF-8\r\n\r\n".data(using: .utf8)!)
+        body.append(try JSONSerialization.data(withJSONObject: meta))
+        body.append("\r\n--\(boundary)\r\n".data(using: .utf8)!)
+        body.append("Content-Type: application/zip\r\n\r\n".data(using: .utf8)!)
+        body.append(archiveData)
+        body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
+
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        req.setValue("multipart/related; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        req.httpBody = body
+
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        try Self.checkHTTP(resp, data: data)
+
+        var fileID = existingFileID ?? ""
+        var modDate: Date? = Date()
+        var sizeBytes: Int64? = Int64(archiveData.count)
+        var md5: String? = nil
+        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let fid = obj["id"] as? String {
+                fileID = fid
+                UserDefaults.standard.set(fid, forKey: Keys.remoteFileID)
+            }
+            if let modStr = obj["modifiedTime"] as? String {
+                modDate = Self.parseISO8601(modStr)
+            }
+            if let sizeStr = obj["size"] as? String, let sz = Int64(sizeStr) {
+                sizeBytes = sz
+            }
+            if let checksum = obj["md5Checksum"] as? String, !checksum.isEmpty {
+                md5 = checksum
+            }
+        }
+        return RemoteFileMeta(id: fileID, modifiedTime: modDate, sizeBytes: sizeBytes, md5Checksum: md5)
+    }
+
+    private func downloadFileData(fileID: String, token: String) async throws -> URL {
+        let url = URL(string: "https://www.googleapis.com/drive/v3/files/\(fileID)?alt=media")!
+        var req = URLRequest(url: url)
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        try Self.checkHTTP(resp, data: data)
+
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("drive-restore-\(UUID().uuidString).zip")
+        try data.write(to: tempURL, options: .atomic)
+        return tempURL
     }
 
     // MARK: 内部 API
@@ -524,12 +867,12 @@ final class GoogleDriveSyncManager: ObservableObject {
         return id
     }
 
-    private func findBackupFileID(in folderID: String, token: String) async throws -> String? {
+    private func fetchBackupFileMeta(in folderID: String, token: String) async throws -> RemoteFileMeta? {
         let q = "name = '\(backupFileName)' and '\(folderID)' in parents and trashed = false"
         var comps = URLComponents(string: "https://www.googleapis.com/drive/v3/files")!
         comps.queryItems = [
             URLQueryItem(name: "q", value: q),
-            URLQueryItem(name: "fields", value: "files(id,name,modifiedTime,size)"),
+            URLQueryItem(name: "fields", value: "files(id,name,modifiedTime,size,md5Checksum)"),
             URLQueryItem(name: "orderBy", value: "modifiedTime desc"),
             URLQueryItem(name: "pageSize", value: "1")
         ]
@@ -542,13 +885,12 @@ final class GoogleDriveSyncManager: ObservableObject {
            let first = files.first,
            let id = first["id"] as? String {
             UserDefaults.standard.set(id, forKey: Keys.remoteFileID)
-            if let modStr = first["modifiedTime"] as? String {
-                lastRemoteModified = Self.parseISO8601(modStr)
-            }
-            if let sizeStr = first["size"] as? String {
-                lastRemoteSizeBytes = Int64(sizeStr)
-            }
-            return id
+            let modDate = (first["modifiedTime"] as? String).flatMap { Self.parseISO8601($0) }
+            let sizeBytes = (first["size"] as? String).flatMap { Int64($0) }
+            let md5 = first["md5Checksum"] as? String
+            lastRemoteModified = modDate
+            lastRemoteSizeBytes = sizeBytes
+            return RemoteFileMeta(id: id, modifiedTime: modDate, sizeBytes: sizeBytes, md5Checksum: md5)
         }
         return nil
     }

@@ -427,6 +427,10 @@ final class NoteStore: ObservableObject {
     private var dirtyIndex: Bool = false
     private var dirtyFolders: Bool = false
     private var saveWorkItem: DispatchWorkItem?
+    private var isRestoringBackup: Bool = false
+    private var isSavingBatch: Bool = false
+    /// ノート・手書き・フォルダがディスクへ保存された直後に呼ばれるフック（Google ドライブ自動同期用）。
+    var onDataSaved: (() -> Void)? = nil
 
     private let baseDirectory: URL
     private let lastSelectedKey = "\(AppConfig.storageKeyPrefix).lastSelectedNoteID"
@@ -1996,12 +2000,14 @@ final class NoteStore: ObservableObject {
     private func saveNow() {
         saveWorkItem = nil
         let options: Data.WritingOptions = .atomic
+        var didPersistAny = false
 
         var invalidatedThumb = false
         if !dirtySplit.isEmpty {
             for id in dirtySplit {
                 if let drawing = splitDrawings[id] {
                     try? drawing.dataRepresentation().write(to: splitURL(id), options: options)
+                    didPersistAny = true
                 }
                 thumbnailCache[id] = nil
                 invalidatedThumb = true
@@ -2015,6 +2021,7 @@ final class NoteStore: ObservableObject {
                    let noteID = UUID(uuidString: String(key[..<sepRange.lowerBound])),
                    let page = Int(String(key[sepRange.upperBound...])) {
                     try? drawing.dataRepresentation().write(to: pdfPageDrawingURL(noteID, page: page), options: options)
+                    didPersistAny = true
                     thumbnailCache[noteID] = nil
                     invalidatedThumb = true
                 }
@@ -2025,6 +2032,7 @@ final class NoteStore: ObservableObject {
             for id in dirtyOverlay {
                 if let drawing = overlayDrawings[id] {
                     try? drawing.dataRepresentation().write(to: overlayURL(id), options: options)
+                    didPersistAny = true
                 }
             }
             dirtyOverlay.removeAll()
@@ -2038,14 +2046,21 @@ final class NoteStore: ObservableObject {
             pendingUpdatedAt.removeAll()
             dirtyIndex = true
         }
+        isSavingBatch = true
         if dirtyIndex {
             saveIndexNow()
+            didPersistAny = true
         }
         if dirtyFolders {
             saveFoldersNow()
+            didPersistAny = true
         }
+        isSavingBatch = false
         if invalidatedThumb {
             thumbnailVersion += 1
+        }
+        if didPersistAny && !isRestoringBackup {
+            onDataSaved?()
         }
     }
 
@@ -2056,6 +2071,9 @@ final class NoteStore: ObservableObject {
             try? data.write(to: indexURL, options: .atomic)
         }
         dirtyIndex = false
+        if !isSavingBatch && !isRestoringBackup {
+            onDataSaved?()
+        }
     }
 
     private func saveFoldersNow() {
@@ -2065,6 +2083,9 @@ final class NoteStore: ObservableObject {
             try? data.write(to: foldersURL, options: .atomic)
         }
         dirtyFolders = false
+        if !isSavingBatch && !isRestoringBackup {
+            onDataSaved?()
+        }
     }
 
     // MARK: サムネイル
@@ -3332,6 +3353,8 @@ extension NoteStore {
         pdfDocuments.removeAll()
         thumbnailCache.removeAll()
 
+        isRestoringBackup = true
+        defer { isRestoringBackup = false }
         load()
         thumbnailVersion &+= 1
         return summary
