@@ -1033,6 +1033,50 @@ enum WebScripts {
     })()
     """
 
+    /// ローダー表示状態・document.readyState・背後のコンテンツ有無を JSON で返す。
+    static let inspectSlideLoaderJS = """
+    (function() {
+        var el = document.getElementById('loader-bg') || document.getElementById('loader');
+        var loaderVisible = false;
+        if (el) {
+            var cs = getComputedStyle(el);
+            loaderVisible = (cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity) > 0);
+        }
+        var header = document.getElementById('stickyheader');
+        var hasHeader = Boolean(header && header.getBoundingClientRect().height > 10);
+        var hasVisibleCanvas = Array.prototype.slice.call(document.querySelectorAll('canvas')).some(function(c) {
+            var r = c.getBoundingClientRect();
+            return r.width > 40 && r.height > 40;
+        });
+        var hasContentImage = Array.prototype.slice.call(document.querySelectorAll('img')).some(function(img) {
+            if (img.closest('#loader-bg') || img.closest('#loader')) return false;
+            var r = img.getBoundingClientRect();
+            return r.width > 60 && r.height > 60 && img.complete && img.naturalWidth > 0;
+        });
+        var hasContent = hasHeader || hasVisibleCanvas || hasContentImage;
+        return JSON.stringify({
+            loaderVisible: loaderVisible,
+            readyState: document.readyState || '',
+            hasContent: hasContent
+        });
+    })()
+    """
+
+    /// 固まって残ったローダー (#loader-bg / #loader) を安全に非表示にする。
+    static let forceHideSlideLoaderJS = """
+    (function() {
+        ['loader-bg', 'loader'].forEach(function(id) {
+            var el = document.getElementById(id);
+            if (!el) return;
+            el.style.display = 'none';
+            el.style.visibility = 'hidden';
+            el.style.opacity = '0';
+            el.style.pointerEvents = 'none';
+        });
+        return 'hidden';
+    })()
+    """
+
     /// ページジャンプ直後にページ先頭がアプリの上部バーに隠れないよう、
     /// スクロール位置のみを上部バー分だけ上へずらす。
     /// DOM の paddingTop を恒久的に書き換えるとズーム・リサイズ・切替時に余白が崩れるため触らない。
@@ -1981,14 +2025,18 @@ final class WebViewModel: ObservableObject {
         pendingTOCLoadAfterMainFinish = false
         showTOCSheet = true
 
-        // 裏のメイン WebView が本棚／別画面で、小問スライドのポップアップが開いている場合：
+        // 裏のメイン WebView が本棚／スライド／別画面で、今スライドビューを表示している場合：
         // その本の紙面ビューアを裏のメイン WebView で読み込んでから目次を取る。
+        // （再起動後など popup なしでメイン自体がスライドを開いている場合にも対応）
         if let main = webView {
             let mainURLStr = main.url?.absoluteString ?? ""
             if !isPaperViewerURL(mainURLStr),
-               hasPopup,
-               let popupURL = currentView?.url?.absoluteString,
-               let paperURL = StudyCodeEngine.buildDirectPaperURL(printPage: 1, currentURL: popupURL) {
+               (hasPopup || isSlideViewer),
+               let slideURL = currentView?.url?.absoluteString,
+               let paperURL = StudyCodeEngine.buildDirectPaperURL(
+                   printPage: max(1, currentSlideTextbookPage),
+                   currentURL: slideURL
+               ) {
                 tocEntries = []
                 isLoadingTOC = true
                 pendingTOCLoadAfterMainFinish = true
@@ -2223,25 +2271,80 @@ final class WebViewModel: ObservableObject {
             && ca.path == cb.path && qa == qb
     }
 
-    /// スライドビューアのローダーが消えないまま一定時間経過したら一度だけ再読み込みする。
+    /// スライドビューアのローダー (#loader-bg) が消えないまま固まった場合の2段階リカバリ。
     /// 新しい遷移が始まるとトークンが進み、古いチェックは無効になる。
     private var slideLoaderWatchdogToken = 0
+    private var slideNavigationToken = 0
 
-    private func startSlideLoaderWatchdog(for url: URL) {
+    func cancelSlideLoaderWatchdog() {
+        slideLoaderWatchdogToken &+= 1
+    }
+
+    func slideWebViewDidFinishLoading(_ webView: WKWebView) {
+        guard webView === currentView,
+              let url = webView.url,
+              isSlideViewer || url.absoluteString.lowercased().contains("slide") else { return }
+        startSlideLoaderWatchdog(for: url, attempt: 0)
+    }
+
+    private func reopenSlideCleanly(url: URL, in view: WKWebView) {
+        if hasPopup, view !== webView {
+            slideNavigationToken &+= 1
+            let navToken = slideNavigationToken
+            closePopup()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+                guard let self = self, self.slideNavigationToken == navToken else { return }
+                let lit = WebScripts.jsStringLiteral(url.absoluteString)
+                self.webView?.evaluateJavaScript("window.open(\(lit), '_blank');", completionHandler: nil)
+                self.startSlideLoaderWatchdog(for: url, attempt: 1)
+            }
+        } else {
+            // 同一 URL でも hash-only 移動に吸収されないよう origin から強制再読込する
+            view.reloadFromOrigin()
+            startSlideLoaderWatchdog(for: url, attempt: 1)
+        }
+    }
+
+    private func startSlideLoaderWatchdog(for url: URL, attempt: Int = 0) {
         slideLoaderWatchdogToken &+= 1
         let token = slideLoaderWatchdogToken
-        DispatchQueue.main.asyncAfter(deadline: .now() + 8.0) { [weak self] in
+        let delay: TimeInterval = (attempt == 0) ? 4.0 : 5.5
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self = self, self.slideLoaderWatchdogToken == token else { return }
             guard let view = self.currentView,
                   let cur = view.url,
                   self.isSameDocument(cur, url),
                   (cur.fragment ?? "") == (url.fragment ?? ""),
-                  self.isSlideViewer else { return }
-            view.evaluateJavaScript(WebScripts.slideLoaderVisibleJS) { [weak self] result, _ in
+                  self.isSlideViewer || cur.absoluteString.lowercased().contains("slide") else { return }
+            view.evaluateJavaScript(WebScripts.inspectSlideLoaderJS) { [weak self] result, _ in
                 guard let self = self, self.slideLoaderWatchdogToken == token else { return }
-                guard (result as? String) == "visible" else { return }
-                // ローダーが 8 秒経っても消えない: 一度だけ再読み込みする（無限ループ防止のため再予約はしない）
-                view.reload()
+                guard let json = result as? String,
+                      let data = json.data(using: .utf8),
+                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+                let loaderVisible = (obj["loaderVisible"] as? Bool) ?? false
+                let readyState = (obj["readyState"] as? String) ?? ""
+                let hasContent = (obj["hasContent"] as? Bool) ?? false
+                guard loaderVisible else { return }
+
+                // 背後で描画が済んでいるなら、固まった黒カーテンを外すだけで復帰できる
+                if hasContent {
+                    view.evaluateJavaScript(WebScripts.forceHideSlideLoaderJS, completionHandler: nil)
+                    return
+                }
+
+                // 1回目: readyState が complete なのに中身が空なら reload() せず新規ロードでやり直す
+                if attempt == 0 {
+                    if readyState == "complete" {
+                        self.reopenSlideCleanly(url: url, in: view)
+                    } else {
+                        self.startSlideLoaderWatchdog(for: url, attempt: 1)
+                    }
+                    return
+                }
+
+                // 2回目でも解消しない場合は無限黒画面を解除し、再試行できるエラーを出す
+                view.evaluateJavaScript(WebScripts.forceHideSlideLoaderJS, completionHandler: nil)
+                self.lastErrorMessage = "スライドの読み込みが完了しませんでした。再読み込みを試してください。"
             }
         }
     }
@@ -2254,31 +2357,39 @@ final class WebViewModel: ObservableObject {
         if !hit.slideURL.isEmpty, let url = URL(string: hit.slideURL) {
             showTOCSheet = false
             closeSlideDrawer()
+            lastErrorMessage = nil
             answerImageCache.removeAll()
             currentSlideTextbookPage = hit.pageNum
             lastResolvedSlideURL = hit.slideURL
+            slideNavigationToken &+= 1
+            let navToken = slideNavigationToken
+
             if hasPopup, let popup = currentView, popup !== webView {
                 if let currentURL = popup.url,
                    isSameDocument(currentURL, url),
                    currentURL.fragment != url.fragment {
-                    // フラグメントだけが違う同じ文書への移動: WKWebView.load は
-                    // 文書を再読み込みせず、ビューアの初期化（ローダー解除・
-                    // ページ描画）が走らないため、ハッシュを書き換えてから
-                    // 明示的に再読み込みしてビューアを初期化し直す。
-                    // 目次経由のようにビューア自身の遷移に任せる方法がなく、
-                    // 直接 URL を渡すこの経路でのみ再読み込みする。
-                    let frag = WebScripts.jsStringLiteral(url.fragment ?? "")
-                    popup.evaluateJavaScript("location.hash = \(frag);") { [weak popup] _, _ in
-                        popup?.reload()
+                    // 同じスライドビューアの別 #page へ移動する際、location.hash + reload() は
+                    // 初期化競合で #loader-bg（黒画面 Loading...）が固まるため、
+                    // 初回オープンと同じ経路（ポップアップを閉じて新規 window.open）でクリーンに開く。
+                    closePopup()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+                        guard let self = self, self.slideNavigationToken == navToken else { return }
+                        let lit = WebScripts.jsStringLiteral(hit.slideURL)
+                        self.webView?.evaluateJavaScript("window.open(\(lit), '_blank');", completionHandler: nil)
+                        self.startSlideLoaderWatchdog(for: url, attempt: 0)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                            self?.refreshSlideStatus()
+                        }
                     }
+                    return
                 } else {
-                    popup.load(URLRequest(url: url))
+                    popup.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
                 }
             } else {
-                let escaped = hit.slideURL.replacingOccurrences(of: "'", with: "\\'")
-                webView?.evaluateJavaScript("window.open('\(escaped)', '_blank');", completionHandler: nil)
+                let lit = WebScripts.jsStringLiteral(hit.slideURL)
+                webView?.evaluateJavaScript("window.open(\(lit), '_blank');", completionHandler: nil)
             }
-            startSlideLoaderWatchdog(for: url)
+            startSlideLoaderWatchdog(for: url, attempt: 0)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
                 self?.refreshSlideStatus()
             }
@@ -2359,7 +2470,7 @@ final class WebViewModel: ObservableObject {
             pendingTOCLoadAfterMainFinish = false
             let token = tocLoadToken
             if let urlStr = webView?.url?.absoluteString, isPaperViewerURL(urlStr) {
-                pollReadTOCEntries(token: token, attemptsLeft: 6)
+                pollReadTOCEntries(token: token, attemptsLeft: 12)
             } else {
                 isLoadingTOC = false
             }
@@ -2422,6 +2533,18 @@ final class WebViewModel: ObservableObject {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
                 self?.runPageJumpChain(page: page, token: token)
             }
+            return
+        }
+        // ポップアップなしでもメイン自体がスライドビューア（または非紙面）の場合は、
+        // スライド上で #pageNumJump を探して location.reload() に落とすと黒画面で固まるため、
+        // 先に紙面ビューア URL を組み立てて読み込んでからジャンプする。
+        if let mainURLStr = webView?.url?.absoluteString,
+           !isPaperViewerURL(mainURLStr),
+           (isSlideViewer || mainURLStr.lowercased().contains("slide")),
+           let paperURL = StudyCodeEngine.buildDirectPaperURL(printPage: page, currentURL: mainURLStr) {
+            pendingPaperJumpPage = page
+            pendingPaperJumpToken = token
+            webView?.load(URLRequest(url: paperURL))
             return
         }
         runPageJumpChain(page: page, token: token)
@@ -2561,7 +2684,18 @@ final class WebViewModel: ObservableObject {
     }
 
     func reload() {
-        currentView?.reload()
+        lastErrorMessage = nil
+        if let view = currentView, let url = view.url,
+           isSlideViewer || url.absoluteString.lowercased().contains("slide") {
+            if hasPopup, view !== webView {
+                reopenSlideCleanly(url: url, in: view)
+            } else {
+                view.reloadFromOrigin()
+                startSlideLoaderWatchdog(for: url, attempt: 0)
+            }
+        } else {
+            currentView?.reload()
+        }
         scheduleBookshelfRefresh()
     }
 
@@ -3279,6 +3413,7 @@ struct StudyWebView: UIViewRepresentable {
                 // 紙面ビューアへの遷移待ちのページジャンプがあれば実行する。
                 parent.model.mainWebViewDidFinishLoading()
             }
+            parent.model.slideWebViewDidFinishLoading(webView)
             if let url = webView.url, let host = url.host?.lowercased() {
                 StudyCodeEngine.learn(from: url.absoluteString)
                 if AppConfig.cookieDomains.contains(where: { !$0.isEmpty && host.contains($0.lowercased()) }) {
@@ -3300,6 +3435,9 @@ struct StudyWebView: UIViewRepresentable {
             if parent.model.isLoading {
                 parent.model.isLoading = false
             }
+            if webView === (hostView?.activeWebView ?? self.webView) {
+                parent.model.cancelSlideLoaderWatchdog()
+            }
             record(error: error)
             updateNavigationState(webView)
         }
@@ -3307,6 +3445,9 @@ struct StudyWebView: UIViewRepresentable {
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
             if parent.model.isLoading {
                 parent.model.isLoading = false
+            }
+            if webView === (hostView?.activeWebView ?? self.webView) {
+                parent.model.cancelSlideLoaderWatchdog()
             }
             record(error: error)
             updateNavigationState(webView)
