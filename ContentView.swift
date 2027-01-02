@@ -324,6 +324,7 @@ struct ContentView: View {
     @State private var lastNotePaneWidth: CGFloat = 500
     @State private var isTransformMode = false
     @State private var pasteRequestToken = 0
+    @State private var lastConsumedPasteToken = 0
     @State private var pendingPasteAfterSwitch = false
     /// 「元へ貼付」でコピーしたルーズリーフの貼付が確定したら完了にする課題（貼付の確定時に消費する）。
     @State private var pendingPasteCompletion: (itemID: UUID, parentNoteID: UUID)? = nil
@@ -509,6 +510,8 @@ struct ContentView: View {
         .onChange(of: showLibrary) { isLib in
             if isLib {
                 store.flush()
+                clearPendingAutoAssignment()
+                pendingPasteCompletion = nil
                 if let id = store.selectedNoteID {
                     store.invalidateThumbnail(for: id)
                 }
@@ -546,6 +549,15 @@ struct ContentView: View {
         }
         .onChange(of: store.selectedNoteID) { newID in
             guard !isStandaloneWebOnly && !showLibrary else { return }
+            if !pendingPasteAfterSwitch {
+                pendingPasteCompletion = nil
+            }
+            if let pending = pendingAutoAssignment {
+                let targetNote = store.notes.first(where: { $0.id == newID })
+                if newID != pending.parentNoteID && targetNote?.returnNoteID != pending.parentNoteID {
+                    clearPendingAutoAssignment()
+                }
+            }
             applyOpenedNoteContext(for: newID)
         }
         .sheet(isPresented: $showNoteList) {
@@ -680,7 +692,7 @@ struct ContentView: View {
             if let msg = aiToastMessage {
                 Text(msg)
                     .font(.subheadline.weight(.semibold))
-                    .foregroundColor(.white)
+                    .foregroundColor(.primary)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
                     .svpGlassCapsule()
@@ -1498,6 +1510,7 @@ struct ContentView: View {
                         topContentInset: noteBaseTopInset + noteTopBarHeight,
                         isTransformMode: isTransformMode,
                         pasteRequestToken: pasteRequestToken,
+                        lastConsumedPasteToken: lastConsumedPasteToken,
                         controller: splitCanvas,
                         onDrawingChange: { newDrawing in
                             store.setActiveNoteDrawing(newDrawing, for: note)
@@ -1510,11 +1523,12 @@ struct ContentView: View {
                         onClipboardUpdated: {
                             hasStrokeClipboard = StrokeClipboard.shared.hasContent
                         },
+                        onPasteConsumed: { token in
+                            if token > lastConsumedPasteToken {
+                                lastConsumedPasteToken = token
+                            }
+                        },
                         onPasteCommitted: {
-                            // クリップボードからの貼付が確定したので、貼付要求を消費する。
-                            // 消費しないと、キャンバスが作り直されたときに古いトークンで
-                            // 貼付モードが再発火し、貼り付け済みの内容がまた出てきてしまう。
-                            pasteRequestToken = 0
                             if let pending = pendingPasteCompletion {
                                 pendingPasteCompletion = nil
                                 let label = store.notes.first(where: { $0.id == pending.parentNoteID })?
@@ -1523,6 +1537,9 @@ struct ContentView: View {
                                     showToast("貼付しました。「\(label ?? "課題")」を完了にしました")
                                 }
                             }
+                        },
+                        onPasteAborted: {
+                            pendingPasteCompletion = nil
                         },
                         onCanonicalWidthEstablished: { width in
                             store.setPDFCanonicalWidth(width, for: note.id)
@@ -2458,16 +2475,18 @@ struct ContentView: View {
     /// 教材が開かれるのを待つ待機を開始する。教材が開かれないまま無限に待たないよう、
     /// 20秒でタイムアウトしてエラーを出し、同じ課題への再試行は最大2回までにする。
     /// 待機を開始できた場合は true、再試行上限を超えて待機しなかった場合は false を返す。
-    private func setPendingAutoAssignment(_ item: AssignmentItem, parentNoteID: UUID) -> Bool {
+    private func setPendingAutoAssignment(_ item: AssignmentItem, parentNoteID: UUID, countAsAttempt: Bool = true) -> Bool {
         if pendingAutoAssignment?.item.id != item.id {
             pendingAutoAssignmentAttempts = 0
         }
-        pendingAutoAssignmentAttempts += 1
-        guard pendingAutoAssignmentAttempts <= 2 else {
-            pendingAutoAssignment = nil
-            pendingAutoAssignmentAttempts = 0
-            showToast("教材を開けませんでした。右画面で教材を開いてからもう一度お試しください")
-            return false
+        if countAsAttempt {
+            pendingAutoAssignmentAttempts += 1
+            guard pendingAutoAssignmentAttempts <= 2 else {
+                pendingAutoAssignment = nil
+                pendingAutoAssignmentAttempts = 0
+                showToast("教材を開けませんでした。右画面で教材を開いてからもう一度お試しください")
+                return false
+            }
         }
         pendingAutoAssignment = (item: item, parentNoteID: parentNoteID)
         pendingAutoAssignmentToken &+= 1
@@ -2520,9 +2539,9 @@ struct ContentView: View {
             }
         }
 
-        // まだ教材を開いていない場合は検索エラーを出さず待機する（タイムアウト付き）
+        // まだ教材を開いていない場合は検索エラーを出さず待機する（ページ送り操作では再試行回数を消費しない）
         guard webModel.hasTextbookParams else {
-            _ = setPendingAutoAssignment(item, parentNoteID: parentNoteID)
+            _ = setPendingAutoAssignment(item, parentNoteID: parentNoteID, countAsAttempt: false)
             return
         }
 
@@ -3507,7 +3526,15 @@ private struct TableOfContentsSheet: View {
 
     private var tocListView: some View {
         Group {
-            if webModel.tocEntries.isEmpty {
+            if webModel.tocEntries.isEmpty && webModel.isLoadingTOC {
+                VStack(spacing: 12) {
+                    Spacer()
+                    ProgressView("目次を読み込み中…")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                    Spacer()
+                }
+            } else if webModel.tocEntries.isEmpty {
                 VStack(spacing: 10) {
                     Spacer()
                     Text("この画面では目次を読み取れませんでした")

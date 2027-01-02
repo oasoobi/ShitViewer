@@ -1034,60 +1034,22 @@ enum WebScripts {
     """
 
     /// ページジャンプ直後にページ先頭がアプリの上部バーに隠れないよう、
-    /// 縦スクロールを上部バー分だけ上へずらす（先頭がバーの下に出る位置にする）。
-    /// スクロール位置が既に先頭でこれ以上上にスクロールできない内側スクローラーの場合は、
-    /// 上部バー分の余白を一度だけ足して先頭をバーの下へ出す。
-    /// topInset はポイント単位（WebView 上では CSS px と等しい）。
+    /// スクロール位置のみを上部バー分だけ上へずらす。
+    /// DOM の paddingTop を恒久的に書き換えるとズーム・リサイズ・切替時に余白が崩れるため触らない。
     static func ensurePageTopVisibleJS(topInset: CGFloat) -> String {
         let inset = max(0, topInset)
         return """
         (function() {
             var inset = \(inset);
             if (!(inset > 0)) return 'no_inset';
-            function isDocScroller(el) {
-                return el === document.scrollingElement || el === document.documentElement || el === document.body;
-            }
-            function findVerticalScroller() {
-                var cands = document.querySelectorAll('div, main, section, #viewer, #contents, .viewer');
-                var best = null;
-                var bestOverflow = 0;
-                for (var i = 0; i < cands.length; i++) {
-                    var el = cands[i];
-                    var ov = el.scrollHeight - el.clientHeight;
-                    if (ov > 24 && el.clientHeight > 150 && ov > bestOverflow) {
-                        var style = getComputedStyle(el);
-                        if (style.overflowY === 'auto' || style.overflowY === 'scroll' || el === document.scrollingElement) {
-                            best = el;
-                            bestOverflow = ov;
-                        }
-                    }
-                }
-                if (best) return best;
-                if (document.scrollingElement && document.scrollingElement.scrollHeight - document.scrollingElement.clientHeight > 24) {
-                    return document.scrollingElement;
-                }
-                return document.scrollingElement;
-            }
-            var sc = findVerticalScroller();
-            if (!sc) return 'no_scroller';
+            var sc = document.scrollingElement;
+            if (!sc || (sc.scrollHeight - sc.clientHeight) <= 24) return 'no_doc_scroll';
             if (sc.scrollTop > 0) {
                 var next = Math.max(0, sc.scrollTop - inset);
                 if (next !== sc.scrollTop) {
                     sc.scrollTo({ top: next, behavior: 'auto' });
                     return 'scrolled_up:' + next;
                 }
-                return 'already_top';
-            }
-            if (!isDocScroller(sc) && sc.getBoundingClientRect().top <= 1) {
-                if (!sc.dataset.svpTopPad) {
-                    sc.dataset.svpTopPad = '1';
-                    var cur = parseFloat(getComputedStyle(sc).paddingTop) || 0;
-                    if (cur < inset) {
-                        sc.style.paddingTop = inset + 'px';
-                        return 'padded:' + inset;
-                    }
-                }
-                return 'already_padded';
             }
             return 'ok';
         })()
@@ -2009,28 +1971,80 @@ final class WebViewModel: ObservableObject {
         )
     }
 
+    @Published var isLoadingTOC = false
+    private var tocLoadToken = 0
+    private var pendingTOCLoadAfterMainFinish = false
+
     func openTableOfContents() {
-        // 目次（#indexList）は紙面ビューア側にしか存在しない。小問スライドの
-        // ポップアップ側には無いため、仕様上、小問ページからは目次は取れない。
-        // そのため読み取りはメイン WebView 固定とする。裏が本棚の場合は
-        // 目次は空になるが、それも仕様通り（紙面を開いてから使う）。
-        guard let main = webView ?? currentView else { return }
+        tocLoadToken &+= 1
+        let token = tocLoadToken
+        pendingTOCLoadAfterMainFinish = false
+        showTOCSheet = true
+
+        // 裏のメイン WebView が本棚／別画面で、小問スライドのポップアップが開いている場合：
+        // その本の紙面ビューアを裏のメイン WebView で読み込んでから目次を取る。
+        if let main = webView {
+            let mainURLStr = main.url?.absoluteString ?? ""
+            if !isPaperViewerURL(mainURLStr),
+               hasPopup,
+               let popupURL = currentView?.url?.absoluteString,
+               let paperURL = StudyCodeEngine.buildDirectPaperURL(printPage: 1, currentURL: popupURL) {
+                tocEntries = []
+                isLoadingTOC = true
+                pendingTOCLoadAfterMainFinish = true
+                main.load(URLRequest(url: paperURL))
+                return
+            }
+        }
+
+        if tocEntries.isEmpty {
+            isLoadingTOC = true
+        }
+        pollReadTOCEntries(token: token, attemptsLeft: 5)
+    }
+
+    private func pollReadTOCEntries(token: Int, attemptsLeft: Int) {
+        guard tocLoadToken == token else { return }
+        guard let main = webView ?? currentView else {
+            isLoadingTOC = false
+            return
+        }
         main.evaluateJavaScript(WebScripts.readTOCEntries) { [weak self] result, _ in
-            guard let self = self,
-                  let json = result as? String,
-                  let data = json.data(using: .utf8),
-                  let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return }
-            let parsed: [TOCEntry] = arr.compactMap { dict in
-                guard let kind = dict["kind"] as? String,
-                      let title = dict["title"] as? String else { return nil }
-                let page = dict["page"] as? String ?? ""
-                let tag = dict["tag"] as? String ?? ""
-                let idx = dict["idx"] as? Int ?? -1
-                return TOCEntry(kind: kind, title: title, page: page, tag: tag, idx: idx)
+            guard let self = self, self.tocLoadToken == token else { return }
+            let parsed: [TOCEntry]
+            if let json = result as? String,
+               let data = json.data(using: .utf8),
+               let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+                parsed = arr.compactMap { dict in
+                    guard let kind = dict["kind"] as? String,
+                          let title = dict["title"] as? String else { return nil }
+                    let page = dict["page"] as? String ?? ""
+                    let tag = dict["tag"] as? String ?? ""
+                    let idx = dict["idx"] as? Int ?? -1
+                    return TOCEntry(kind: kind, title: title, page: page, tag: tag, idx: idx)
+                }
+            } else {
+                parsed = []
+            }
+            if !parsed.isEmpty {
+                DispatchQueue.main.async {
+                    guard self.tocLoadToken == token else { return }
+                    self.tocEntries = parsed
+                    self.isLoadingTOC = false
+                }
+                return
+            }
+            let curStr = main.url?.absoluteString ?? ""
+            if attemptsLeft > 0 && (self.isPaperViewerURL(curStr) || self.isLoading) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+                    self?.pollReadTOCEntries(token: token, attemptsLeft: attemptsLeft - 1)
+                }
+                return
             }
             DispatchQueue.main.async {
-                self.tocEntries = parsed
-                self.showTOCSheet = true
+                guard self.tocLoadToken == token else { return }
+                self.tocEntries = []
+                self.isLoadingTOC = false
             }
         }
     }
@@ -2216,11 +2230,12 @@ final class WebViewModel: ObservableObject {
     private func startSlideLoaderWatchdog(for url: URL) {
         slideLoaderWatchdogToken &+= 1
         let token = slideLoaderWatchdogToken
-        let target = url.absoluteString
         DispatchQueue.main.asyncAfter(deadline: .now() + 8.0) { [weak self] in
             guard let self = self, self.slideLoaderWatchdogToken == token else { return }
             guard let view = self.currentView,
-                  view.url?.absoluteString == target,
+                  let cur = view.url,
+                  self.isSameDocument(cur, url),
+                  (cur.fragment ?? "") == (url.fragment ?? ""),
                   self.isSlideViewer else { return }
             view.evaluateJavaScript(WebScripts.slideLoaderVisibleJS) { [weak self] result, _ in
                 guard let self = self, self.slideLoaderWatchdogToken == token else { return }
@@ -2297,13 +2312,36 @@ final class WebViewModel: ObservableObject {
     private var pendingPaperJumpPage: Int?
     private var pendingPaperJumpToken = 0
 
+    /// URL が紙面ビューアか判定する（小問スライドは studyPagePathKeywords にも含まれるため除外する）。
+    private func isPaperViewerURL(_ urlStr: String) -> Bool {
+        let lower = urlStr.lowercased()
+        if lower.contains("slide") {
+            return false
+        }
+        let paperPath = ProblemCodeConfig.paperViewerPath.lowercased()
+        if !paperPath.isEmpty {
+            return lower.contains(paperPath)
+        }
+        return AppConfig.studyPagePathKeywords.contains(where: { !$0.isEmpty && urlStr.contains($0) })
+    }
+
+    /// URL のフラグメントから印刷ページ番号（`#page=245` / `#page=page245` 等）を取り出す。
+    private func extractHashPageNumber(from urlStr: String) -> Int? {
+        guard let frag = URLComponents(string: urlStr)?.fragment,
+              let regex = try? NSRegularExpression(pattern: #"page=(?:page)?(\d+)"#),
+              let match = regex.firstMatch(in: frag, range: NSRange(frag.startIndex..., in: frag)),
+              let range = Range(match.range(at: 1), in: frag),
+              let num = Int(frag[range]),
+              num > 0 else { return nil }
+        return num
+    }
+
     /// メイン WebView が、開いている小問スライドと同じ本の紙面ビューアを開いているか。
     /// ポップアップを閉じてそのままジャンプできるのはこの場合だけで、メインが本棚や
-    /// 別本の紙面のときはポップアップを閉じてもジャンプ先がなく本棚のままになる。
+    /// 別本・小問スライドのときはポップアップを閉じてもジャンプ先がないため遷移させる。
     private func isMainWebViewOnSameBookPaperViewer() -> Bool {
         guard let mainURL = webView?.url else { return false }
-        let mainStr = mainURL.absoluteString
-        guard AppConfig.studyPagePathKeywords.contains(where: { !$0.isEmpty && mainStr.contains($0) }) else { return false }
+        guard isPaperViewerURL(mainURL.absoluteString) else { return false }
         guard let popupURL = currentView?.url, popupURL != mainURL else { return true }
         let mainID = URLComponents(url: mainURL, resolvingAgainstBaseURL: false)?
             .queryItems?.first(where: { $0.name == "id" })?.value ?? ""
@@ -2317,28 +2355,33 @@ final class WebViewModel: ObservableObject {
     /// 保留しておいたページジャンプがあれば、ビューアの初期化を待ってから実行する。
     /// 紙面ビューア以外に着地した場合は保留を破棄する。
     func mainWebViewDidFinishLoading() {
+        if pendingTOCLoadAfterMainFinish {
+            pendingTOCLoadAfterMainFinish = false
+            let token = tocLoadToken
+            if let urlStr = webView?.url?.absoluteString, isPaperViewerURL(urlStr) {
+                pollReadTOCEntries(token: token, attemptsLeft: 6)
+            } else {
+                isLoadingTOC = false
+            }
+        }
         if let page = pendingPaperJumpPage {
             let token = pendingPaperJumpToken
             pendingPaperJumpPage = nil
             guard token == jumpRequestToken,
                   let urlStr = webView?.url?.absoluteString,
-                  AppConfig.studyPagePathKeywords.contains(where: { !$0.isEmpty && urlStr.contains($0) }) else { return }
+                  isPaperViewerURL(urlStr) else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
                 guard let self = self, self.jumpRequestToken == token else { return }
                 self.runPageJumpChain(page: page, token: token)
             }
             return
         }
-        // 開き直し（再起動時の最終ページ復元など）で紙面ビューアが #page=N 付きで
-        // 読み込まれた場合、ビューアは見開きの左ページを表示したままになることが
-        // ある（例：245だけ見ていたのに開き直すと244が見える）。ジャンプ時と
-        // 同じ位置合わせだけを走らせ、N が見える位置へ寄せる。
-        // 次ページへのクリックはしない（勝手にページを進めないため）。
+        // 開き直し（再起動時の最終ページ復元など）で紙面ビューアが #page=N / #page=pageN 付きで
+        // 読み込まれた場合、ビューアは見開きの左ページを表示したままになることがある。
+        // ジャンプ時と同じ位置合わせ（横スクロールのみ、次ページクリックなし）を走らせる。
         guard let urlStr = webView?.url?.absoluteString,
-              AppConfig.studyPagePathKeywords.contains(where: { !$0.isEmpty && urlStr.contains($0) }),
-              let frag = URLComponents(string: urlStr)?.fragment,
-              let hashPage = Int(frag.replacingOccurrences(of: "page=", with: "")),
-              hashPage > 0 else { return }
+              isPaperViewerURL(urlStr),
+              let hashPage = extractHashPageNumber(from: urlStr) else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
             guard let self = self,
                   self.pendingPaperJumpPage == nil,
@@ -2570,14 +2613,17 @@ final class WebViewModel: ObservableObject {
             if isBookshelfURL(trimmed) {
                 scheduleBookshelfRefresh()
             }
-            // 記録上の URL と実際の WebView の URL がずれていると、読み込みが走らず
-            // 課題ジャンプの待機だけが残ってしまうため、教材 URL なら明示的に読み込み直す。
+            // 記録上の URL と実際の WebView の URL が別文書のときだけ読み込み直す
+            // （クエリ順やエンコード差での不要なフルリロードを防ぐ）。
             if let comps = URLComponents(string: trimmed),
                let items = comps.queryItems,
                !(items.first(where: { $0.name == "sub" })?.value ?? "").isEmpty,
                !(items.first(where: { $0.name == "id" })?.value ?? "").isEmpty,
-               webView?.url?.absoluteString != trimmed {
-                webView?.load(URLRequest(url: url))
+               !hasPopup {
+                let isSame = webView?.url.map { isSameDocument($0, url) && ($0.fragment ?? "") == (url.fragment ?? "") } ?? false
+                if !isSame {
+                    webView?.load(URLRequest(url: url))
+                }
             }
             return
         }

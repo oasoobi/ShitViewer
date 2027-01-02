@@ -19,7 +19,7 @@ enum LibrarySidebarTab: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .documents: return "書類"
         case .favorites: return "よく使う項目"
-        case .assignments: return "未完了の課題"
+        case .assignments: return "未完了の問題"
         case .pdfs: return "PDF"
         case .looseLeaf: return "ルーズリーフ"
         case .whiteboard: return "ホワイトボード"
@@ -1334,7 +1334,7 @@ struct LibraryView: View {
                                 }
                                 .disabled(!whiteboardController.hasContent)
                                 Divider()
-                            } else {
+                            } else if activeTab != .assignments {
                                 Button {
                                     showPackageImporter = true
                                 } label: {
@@ -1850,7 +1850,7 @@ struct LibraryView: View {
         if !undone.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 8) {
-                    Text("未完了の課題")
+                    Text("未完了の問題")
                         .font(.headline)
                     Text("残り \(undone.count) 問")
                         .font(.caption.weight(.bold))
@@ -2353,7 +2353,7 @@ struct LibraryView: View {
                         }
                     } label: {
                         HStack {
-                            Label("未完了の課題（残り \(undoneEntries.count) 問）", systemImage: "checklist")
+                            Label("未完了の問題（残り \(undoneEntries.count) 問）", systemImage: "checklist")
                                 .foregroundColor(.primary)
                             Spacer()
                             Text("続きから")
@@ -2781,7 +2781,7 @@ struct LibraryView: View {
         case .favorites: return "よく使う項目がありません"
         case .pdfs: return "PDF がありません"
         case .looseLeaf: return "ルーズリーフがありません"
-        case .assignments: return "未完了の課題はありません"
+        case .assignments: return "未完了の問題はありません"
         case .whiteboard: return ""
         case .documents: return currentFolder != nil ? "このフォルダは空です" : "ノートがまだありません"
         }

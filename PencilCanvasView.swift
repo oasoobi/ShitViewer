@@ -1030,6 +1030,8 @@ final class StrokeTransformOverlayView: UIView {
     var onClipboardUpdated: (() -> Void)?
     /// クリップボードからの貼付が確定したときに呼ばれる（範囲選択の移動・拡大縮小の確定では呼ばれない）。
     var onPasteCommitted: (() -> Void)?
+    /// 貼付プレビューが取消・削除されたときに呼ばれる（保留中の完了待ちなどを破棄する）。
+    var onPasteAborted: (() -> Void)?
 
     private var phase: Phase = .idle
     private var isPlacingPaste: Bool = false
@@ -1045,6 +1047,8 @@ final class StrokeTransformOverlayView: UIView {
     private var pinchDidScale: Bool = false
     /// 範囲選択モード中の2本指スクロール用。
     private var twoFingerPan: UIPanGestureRecognizer!
+    private var panGesture: UIPanGestureRecognizer!
+    private var pinchGesture: UIPinchGestureRecognizer!
     private var twoFingerLastPoint: CGPoint = .zero
 
     private var originalDrawing: PKDrawing?
@@ -1107,14 +1111,14 @@ final class StrokeTransformOverlayView: UIView {
         setupHintPill()
         setupActionBar()
 
-        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
-        pan.maximumNumberOfTouches = 1
-        pan.delegate = self
-        addGestureRecognizer(pan)
+        panGesture = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        panGesture.maximumNumberOfTouches = 1
+        panGesture.delegate = self
+        addGestureRecognizer(panGesture)
 
-        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
-        pinch.delegate = self
-        addGestureRecognizer(pinch)
+        pinchGesture = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
+        pinchGesture.delegate = self
+        addGestureRecognizer(pinchGesture)
 
         // 範囲選択モード中のスクロールは2本指ドラッグで行う（1本指は囲み・移動用）。
         // キャンバス自体は変形モード中はタッチ無効のため、ここで contentOffset を直接動かす。
@@ -1179,58 +1183,10 @@ final class StrokeTransformOverlayView: UIView {
         addSubview(hintPill)
     }
 
-    /// Notability の投げ縄メニュー風：白いすりガラスのピルに、文字だけの項目を
-    /// 細い区切り線で並べる。色付きチップやベタ塗りのボタンは使わない。
+    /// iOS 26 純正の Liquid Glass カプセル（下のページ送り・…ボタンと同じ見た目）。
+    /// 不透明 tint や自前の枠線・影を重ねず、紙の明暗に合わせてライト/ダークを切り替える。
     private func setupActionBar() {
-        // Notability のメニューは紙の上でも白いピルなので、ダーク紙でも
-        // 白く見えるようライト表示に固定し、文字はダークにする。
-        actionBar.overrideUserInterfaceStyle = .light
-        actionBar.layer.cornerRadius = 22
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            // iOS 標準の Liquid Glass。UIView に直接 glassEffect は無いので、
-            // UIGlassEffect を UIVisualEffectView に入れてバーの背景にする
-            // （項目のスタックは従来通り actionBar 直下に置く）。
-            let glass = UIGlassEffect(style: .regular)
-            glass.tintColor = UIColor.white.withAlphaComponent(0.85)
-            glass.isInteractive = true
-            let effectView = UIVisualEffectView(effect: glass)
-            effectView.cornerConfiguration = .corners(radius: .fixed(22))
-            effectView.translatesAutoresizingMaskIntoConstraints = false
-            actionBar.addSubview(effectView)
-            NSLayoutConstraint.activate([
-                effectView.leadingAnchor.constraint(equalTo: actionBar.leadingAnchor),
-                effectView.trailingAnchor.constraint(equalTo: actionBar.trailingAnchor),
-                effectView.topAnchor.constraint(equalTo: actionBar.topAnchor),
-                effectView.bottomAnchor.constraint(equalTo: actionBar.bottomAnchor)
-            ])
-            actionBar.backgroundColor = .clear
-            // 白い紙の上ではガラスだけだとピルの輪郭が見えないので、
-            // 細い枠線と影でメニューとして読めるようにする。
-            actionBar.layer.borderColor = UIColor.black.withAlphaComponent(0.12).cgColor
-            actionBar.layer.borderWidth = 0.5
-            actionBar.layer.shadowColor = UIColor.black.cgColor
-            actionBar.layer.shadowOpacity = 0.25
-            actionBar.layer.shadowRadius = 12
-            actionBar.layer.shadowOffset = CGSize(width: 0, height: 4)
-        } else {
-            actionBar.backgroundColor = UIColor.white.withAlphaComponent(0.92)
-            actionBar.layer.borderColor = UIColor.black.withAlphaComponent(0.08).cgColor
-            actionBar.layer.borderWidth = 0.5
-            actionBar.layer.shadowColor = UIColor.black.cgColor
-            actionBar.layer.shadowOpacity = 0.18
-            actionBar.layer.shadowRadius = 10
-            actionBar.layer.shadowOffset = CGSize(width: 0, height: 3)
-        }
-        #else
-        actionBar.backgroundColor = UIColor.white.withAlphaComponent(0.92)
-        actionBar.layer.borderColor = UIColor.black.withAlphaComponent(0.08).cgColor
-        actionBar.layer.borderWidth = 0.5
-        actionBar.layer.shadowColor = UIColor.black.cgColor
-        actionBar.layer.shadowOpacity = 0.18
-        actionBar.layer.shadowRadius = 10
-        actionBar.layer.shadowOffset = CGSize(width: 0, height: 3)
-        #endif
+        actionBar.backgroundColor = .clear
         actionBar.isHidden = true
 
         let items: [UIButton] = [
@@ -1250,32 +1206,88 @@ final class StrokeTransformOverlayView: UIView {
 
         let stack = UIStackView(arrangedSubviews: arranged)
         stack.axis = .horizontal
-        stack.spacing = 2
+        stack.spacing = 1
         stack.alignment = .center
         stack.translatesAutoresizingMaskIntoConstraints = false
-        actionBar.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: actionBar.leadingAnchor, constant: 10),
-            stack.trailingAnchor.constraint(equalTo: actionBar.trailingAnchor, constant: -10),
-            stack.topAnchor.constraint(equalTo: actionBar.topAnchor, constant: 5),
-            stack.bottomAnchor.constraint(equalTo: actionBar.bottomAnchor, constant: -5)
-        ])
+
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            // 白ティントを厚く塗るとガラスの透過・縁ハイライト・影が潰れるため、
+            // 標準 .regular を素のままカプセルに適用し、中身は contentView に配置する。
+            let glass = UIGlassEffect(style: .regular)
+            glass.isInteractive = true
+            let effectView = UIVisualEffectView(effect: glass)
+            effectView.cornerConfiguration = .capsule()
+            effectView.translatesAutoresizingMaskIntoConstraints = false
+            actionBar.addSubview(effectView)
+            NSLayoutConstraint.activate([
+                effectView.leadingAnchor.constraint(equalTo: actionBar.leadingAnchor),
+                effectView.trailingAnchor.constraint(equalTo: actionBar.trailingAnchor),
+                effectView.topAnchor.constraint(equalTo: actionBar.topAnchor),
+                effectView.bottomAnchor.constraint(equalTo: actionBar.bottomAnchor)
+            ])
+            effectView.contentView.addSubview(stack)
+            NSLayoutConstraint.activate([
+                stack.leadingAnchor.constraint(equalTo: effectView.contentView.leadingAnchor, constant: 10),
+                stack.trailingAnchor.constraint(equalTo: effectView.contentView.trailingAnchor, constant: -10),
+                stack.topAnchor.constraint(equalTo: effectView.contentView.topAnchor, constant: 4),
+                stack.bottomAnchor.constraint(equalTo: effectView.contentView.bottomAnchor, constant: -4)
+            ])
+            actionBar.layer.borderWidth = 0
+            actionBar.layer.shadowOpacity = 0
+        } else {
+            attachFallbackGlassBar(stack: stack)
+        }
+        #else
+        attachFallbackGlassBar(stack: stack)
+        #endif
         addSubview(actionBar)
     }
 
-    /// Notability 風メニューの項目：背景なしの文字だけのボタン。
+    private func attachFallbackGlassBar(stack: UIStackView) {
+        let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
+        blur.layer.cornerRadius = 22
+        blur.clipsToBounds = true
+        blur.translatesAutoresizingMaskIntoConstraints = false
+        actionBar.addSubview(blur)
+        NSLayoutConstraint.activate([
+            blur.leadingAnchor.constraint(equalTo: actionBar.leadingAnchor),
+            blur.trailingAnchor.constraint(equalTo: actionBar.trailingAnchor),
+            blur.topAnchor.constraint(equalTo: actionBar.topAnchor),
+            blur.bottomAnchor.constraint(equalTo: actionBar.bottomAnchor)
+        ])
+        blur.contentView.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: blur.contentView.leadingAnchor, constant: 10),
+            stack.trailingAnchor.constraint(equalTo: blur.contentView.trailingAnchor, constant: -10),
+            stack.topAnchor.constraint(equalTo: blur.contentView.topAnchor, constant: 4),
+            stack.bottomAnchor.constraint(equalTo: blur.contentView.bottomAnchor, constant: -4)
+        ])
+        actionBar.layer.cornerRadius = 22
+        actionBar.layer.shadowColor = UIColor.black.cgColor
+        actionBar.layer.shadowOpacity = 0.14
+        actionBar.layer.shadowRadius = 10
+        actionBar.layer.shadowOffset = CGSize(width: 0, height: 3)
+    }
+
+    private func syncActionBarAppearance() {
+        let isDark = (canvasView?.traitCollection.userInterfaceStyle == .dark)
+        actionBar.overrideUserInterfaceStyle = isDark ? .dark : .light
+    }
+
+    /// ガラスカプセル内のテキストボタン（紙の明暗に合わせて自動配色）。
     private func makeMenuItem(
         title: String,
-        textColor: UIColor = .darkText,
+        textColor: UIColor = .label,
         weight: UIFont.Weight = .semibold,
         action: Selector
     ) -> UIButton {
         let btn = UIButton(type: .system)
         btn.setTitle(title, for: .normal)
         btn.setTitleColor(textColor, for: .normal)
-        btn.titleLabel?.font = .systemFont(ofSize: 15, weight: weight)
+        btn.titleLabel?.font = .systemFont(ofSize: 13.5, weight: weight)
         btn.backgroundColor = .clear
-        btn.contentEdgeInsets = UIEdgeInsets(top: 8, left: 10, bottom: 8, right: 10)
+        btn.contentEdgeInsets = UIEdgeInsets(top: 7, left: 8, bottom: 7, right: 8)
         btn.addTarget(self, action: action, for: .touchUpInside)
         return btn
     }
@@ -1283,10 +1295,10 @@ final class StrokeTransformOverlayView: UIView {
     /// 項目の間の細い縦の区切り線。
     private func makeMenuDivider() -> UIView {
         let v = UIView()
-        v.backgroundColor = UIColor.black.withAlphaComponent(0.18)
+        v.backgroundColor = UIColor.separator.withAlphaComponent(0.55)
         v.translatesAutoresizingMaskIntoConstraints = false
-        v.widthAnchor.constraint(equalToConstant: 1).isActive = true
-        v.heightAnchor.constraint(equalToConstant: 20).isActive = true
+        v.widthAnchor.constraint(equalToConstant: 0.5).isActive = true
+        v.heightAnchor.constraint(equalToConstant: 18).isActive = true
         return v
     }
 
@@ -1641,8 +1653,10 @@ final class StrokeTransformOverlayView: UIView {
         if barY + barSize.height > bounds.height - 10 {
             barY = max(10, bounds.height - barSize.height - 10)
         }
-        let barX = max(8, min(sr.midX - barSize.width / 2, bounds.width - barSize.width - 8))
-        actionBar.frame = CGRect(x: barX, y: barY, width: barSize.width, height: max(barSize.height, 40))
+        let barW = min(barSize.width, max(bounds.width - 16, 120))
+        let barX = max(8, min(sr.midX - barW / 2, bounds.width - barW - 8))
+        actionBar.frame = CGRect(x: barX, y: barY, width: barW, height: max(barSize.height, 42))
+        syncActionBarAppearance()
         actionBar.isHidden = false
     }
 
@@ -1703,9 +1717,11 @@ final class StrokeTransformOverlayView: UIView {
 
         case .changed:
             guard isPinching, originalBounds.width > 0.001, originalBounds.height > 0.001 else { return }
-            if abs(gr.scale - 1.0) > 0.02 {
+            if abs(gr.scale - 1.0) > 0.03 {
                 pinchDidScale = true
             }
+            // 実際に拡大縮小が始まるまでは枠を一切動かさない（2本指スクロール時の微揺れ防止）。
+            guard pinchDidScale else { return }
             let rawW = pinchStartRect.width * gr.scale
             let minW = max(18, originalBounds.width * 0.12)
             let maxW = max(minW, originalBounds.width * 8.0)
@@ -1714,17 +1730,10 @@ final class StrokeTransformOverlayView: UIView {
             let newW = pinchStartRect.width * ratio
             let newH = pinchStartRect.height * ratio
 
-            // 実際に拡大縮小している場合だけ、中点の移動にも追従する（ピンチ拡大縮小＋
-            // 位置合わせが同時にできる）。2本指の平行移動だけの場合はスクロール側
-            // （handleTwoFingerPan）に任せ、選択枠は動かさない。
-            var cx = pinchStartRect.midX
-            var cy = pinchStartRect.midY
-            if pinchDidScale {
-                let dx = midBase.x - pinchStartMidBase.x
-                let dy = midBase.y - pinchStartMidBase.y
-                cx += dx
-                cy += dy
-            }
+            let dx = midBase.x - pinchStartMidBase.x
+            let dy = midBase.y - pinchStartMidBase.y
+            let cx = pinchStartRect.midX + dx
+            let cy = pinchStartRect.midY + dy
             currentBaseRect = CGRect(x: cx - newW / 2, y: cy - newH / 2, width: newW, height: newH)
             updateSelectionVisuals()
 
@@ -1753,7 +1762,7 @@ final class StrokeTransformOverlayView: UIView {
             let dy = pt.y - twoFingerLastPoint.y
             twoFingerLastPoint = pt
             guard dx != 0 || dy != 0 else { return }
-            let inset = cv.contentInset
+            let inset = cv.adjustedContentInset
             let minX = -inset.left
             let minY = -inset.top
             let maxX = max(minX, cv.contentSize.width - cv.bounds.width + inset.right)
@@ -1920,6 +1929,7 @@ final class StrokeTransformOverlayView: UIView {
 
     @objc private func tapDelete() {
         guard let cv = canvasView else { return }
+        let wasPaste = didPasteFromClipboard
         let finalDrawing = PKDrawing(strokes: unselectedStrokes)
         let prev = originalDrawing ?? cv.drawing
         CanvasController.applyDrawingWithUndo(
@@ -1930,9 +1940,18 @@ final class StrokeTransformOverlayView: UIView {
             onChange: onCommitDrawing
         )
         resetToIdle()
+        if wasPaste {
+            onPasteAborted?()
+        }
     }
 
-    @objc private func tapCancel() { restoreOriginalIfNeeded() }
+    @objc private func tapCancel() {
+        let wasPaste = didPasteFromClipboard
+        restoreOriginalIfNeeded()
+        if wasPaste {
+            onPasteAborted?()
+        }
+    }
     // 「確定」したら範囲選択モード自体も抜ける（もう一度範囲選択したいときは
     // ツールバーの「範囲選択」から入り直す）。
     @objc private func tapCommit() {
@@ -1966,16 +1985,11 @@ extension StrokeTransformOverlayView: UIGestureRecognizerDelegate {
         _ gestureRecognizer: UIGestureRecognizer,
         shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
     ) -> Bool {
-        // 2本指スクロールとピンチは同時に認識させる（平行移動ならスクロール、
-        // 拡縮が入ればピンチ、という振り分けは各ハンドラ側で行う）。
-        let pair: Set<ObjectIdentifier> = [
-            ObjectIdentifier(gestureRecognizer),
-            ObjectIdentifier(otherGestureRecognizer)
-        ]
-        if pair.contains(ObjectIdentifier(twoFingerPan)) {
-            return true
-        }
-        return false
+        // 2本指スクロールとピンチのみ同時認識させる（1本指の囲み選択とは競合させない）。
+        let isTwoFingerAndPinch =
+            (gestureRecognizer === twoFingerPan && otherGestureRecognizer === pinchGesture) ||
+            (gestureRecognizer === pinchGesture && otherGestureRecognizer === twoFingerPan)
+        return isTwoFingerAndPinch
     }
 }
 
@@ -1997,12 +2011,17 @@ struct NoteCanvasRepresentable: UIViewRepresentable {
     var topContentInset: CGFloat = 0
     let isTransformMode: Bool
     let pasteRequestToken: Int
+    var lastConsumedPasteToken: Int = 0
     let controller: CanvasController
     let onDrawingChange: (PKDrawing) -> Void
     let onExitTransform: () -> Void
     let onClipboardUpdated: () -> Void
+    /// 貼付要求を受け取ってモードへ入ったときに呼ばれる（トークンを消費済みに進める）。
+    var onPasteConsumed: ((Int) -> Void)? = nil
     /// クリップボードからの貼付が確定したときに呼ばれる。未設定の場合は何もしない。
     var onPasteCommitted: (() -> Void)? = nil
+    /// 貼付プレビューが取消・削除されたときに呼ばれる。
+    var onPasteAborted: (() -> Void)? = nil
     let onCanonicalWidthEstablished: (CGFloat) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -2037,6 +2056,9 @@ struct NoteCanvasRepresentable: UIViewRepresentable {
         host.transformOverlay.onPasteCommitted = { [weak coordinator = context.coordinator] in
             coordinator?.parent.onPasteCommitted?()
         }
+        host.transformOverlay.onPasteAborted = { [weak coordinator = context.coordinator] in
+            coordinator?.parent.onPasteAborted?()
+        }
         host.transformOverlay.onExitRequest = { [weak coordinator = context.coordinator] in
             coordinator?.parent.onExitTransform()
         }
@@ -2044,9 +2066,11 @@ struct NoteCanvasRepresentable: UIViewRepresentable {
             coordinator?.parent.onClipboardUpdated()
         }
         host.isTransformMode = isTransformMode
-        if isTransformMode && pasteRequestToken > 0 {
-            context.coordinator.lastPasteToken = pasteRequestToken
-            DispatchQueue.main.async { [weak host] in
+        if isTransformMode && pasteRequestToken > lastConsumedPasteToken {
+            let token = pasteRequestToken
+            context.coordinator.lastPasteToken = token
+            DispatchQueue.main.async { [weak host, weak coordinator = context.coordinator] in
+                coordinator?.parent.onPasteConsumed?(token)
                 host?.transformOverlay.enterPasteMode()
             }
         }
@@ -2130,6 +2154,9 @@ struct NoteCanvasRepresentable: UIViewRepresentable {
         host.transformOverlay.onPasteCommitted = { [weak coordinator = context.coordinator] in
             coordinator?.parent.onPasteCommitted?()
         }
+        host.transformOverlay.onPasteAborted = { [weak coordinator = context.coordinator] in
+            coordinator?.parent.onPasteAborted?()
+        }
         host.transformOverlay.onExitRequest = { [weak coordinator = context.coordinator] in
             coordinator?.parent.onExitTransform()
         }
@@ -2139,12 +2166,13 @@ struct NoteCanvasRepresentable: UIViewRepresentable {
         if host.isTransformMode != isTransformMode {
             host.isTransformMode = isTransformMode
         }
-        // 貼付要求は1回きり。トークンが0（消費済み）のときに、作り直された
-        // コーディネータの lastPasteToken との不一致だけで貼付モードに
-        // 再突入しないよう、0より大きい場合に限る。
-        if isTransformMode && pasteRequestToken > 0 && pasteRequestToken != context.coordinator.lastPasteToken {
-            context.coordinator.lastPasteToken = pasteRequestToken
-            DispatchQueue.main.async { [weak host] in
+        // トークンは単調増加のまま消費済み番号（lastConsumedPasteToken）だけ進める。
+        // 0に戻すと Coordinator の lastPasteToken と衝突して2回目の貼付が発火しないため。
+        if isTransformMode && pasteRequestToken > lastConsumedPasteToken && pasteRequestToken != context.coordinator.lastPasteToken {
+            let token = pasteRequestToken
+            context.coordinator.lastPasteToken = token
+            DispatchQueue.main.async { [weak host, weak coordinator = context.coordinator] in
+                coordinator?.parent.onPasteConsumed?(token)
                 host?.transformOverlay.enterPasteMode()
             }
         }
