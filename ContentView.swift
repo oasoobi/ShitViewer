@@ -1365,8 +1365,23 @@ struct ContentView: View {
         let showPopupTopBar = webModel.hasPopup && !webModel.isSlideViewer
         let secondaryTopHeight: CGFloat = (showSlideTopBar || showPopupTopBar) ? 54 : 0
         let bottomBarHeight: CGFloat = (webModel.isSlideViewer || webModel.isBookViewer) ? (62 + bottomInset) : 0
-        let answerTopY = webFrame.minY + topToolbarHeight + secondaryTopHeight
-        let answerAreaHeight = max(webFrame.height - topToolbarHeight - secondaryTopHeight - bottomBarHeight, 1)
+        let webTopInset = topToolbarHeight + secondaryTopHeight
+        let webBottomInset = bottomBarHeight
+        // 紙面ビューア・小問スライドは html, body { height: 100%; overflow: hidden; } で
+        // clientHeight を基準に transform 配置するため、UIScrollView の contentInset を掛けると
+        // focus / resize / scrollTo(0,0) 等で突然 contentOffset.y が跳んで上部バー裏に潜り込む。
+        // これらの画面では WebView 自体のフレームを上下バーの内側に収め、contentInset を 0 に固定する。
+        let fitWebFrameInsideBars = webModel.isBookViewer || webModel.isSlideViewer
+        let webDisplayFrame = fitWebFrameInsideBars
+            ? CGRect(
+                x: webFrame.minX,
+                y: webFrame.minY + webTopInset,
+                width: max(webFrame.width, 1),
+                height: max(webFrame.height - webTopInset - webBottomInset, 1)
+            )
+            : webFrame
+        let answerTopY = webFrame.minY + webTopInset
+        let answerAreaHeight = max(webFrame.height - webTopInset - webBottomInset, 1)
         let showWeb = currentMode != .noteOnly
         return ZStack(alignment: .topLeading) {
             effectiveIsDark ? svpKeynoteDarkBg : svpStudioLightBg
@@ -1378,11 +1393,11 @@ struct ContentView: View {
                 useBuiltInFocusCSS: useBuiltInFocusCSS,
                 isFocusCSSEnabled: focusCSSEnabled,
                 focusCSS: focusCSS,
-                topContentInset: topToolbarHeight + secondaryTopHeight,
-                bottomContentInset: bottomBarHeight
+                topContentInset: fitWebFrameInsideBars ? 0 : webTopInset,
+                bottomContentInset: fitWebFrameInsideBars ? 0 : webBottomInset
             )
-            .frame(width: max(webFrame.width, 1), height: max(webFrame.height, 1))
-            .position(x: showWeb ? webFrame.midX : -1000, y: showWeb ? webFrame.midY : -1000)
+            .frame(width: max(webDisplayFrame.width, 1), height: max(webDisplayFrame.height, 1))
+            .position(x: showWeb ? webDisplayFrame.midX : -1000, y: showWeb ? webDisplayFrame.midY : -1000)
             .opacity(showWeb ? 1 : 0)
             .allowsHitTesting(showWeb)
 

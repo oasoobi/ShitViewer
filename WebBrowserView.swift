@@ -3638,6 +3638,8 @@ struct StudyWebView: UIViewRepresentable {
         webView.isOpaque = true
         webView.backgroundColor = initialBg
         webView.scrollView.backgroundColor = initialBg
+        // iOS が safeArea を自動で contentInset に加算すると固定ビューアが上下にズレるため無効化
+        webView.scrollView.contentInsetAdjustmentBehavior = .never
 
         let tapRecognizer = UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.handleWebTap))
         tapRecognizer.cancelsTouchesInView = false
@@ -3681,11 +3683,15 @@ struct StudyWebView: UIViewRepresentable {
         for view in [mainWebView] + host.popupWebViews {
             view.backgroundColor = webBg
             view.scrollView.backgroundColor = webBg
-            if view.scrollView.contentInset != inset {
+            view.scrollView.contentInsetAdjustmentBehavior = .never
+            let needsZeroSnap = (inset == .zero && view.scrollView.contentOffset != .zero)
+            if view.scrollView.contentInset != inset || needsZeroSnap {
                 let wasAtTop = view.scrollView.contentOffset.y <= -view.scrollView.contentInset.top + 2
                 view.scrollView.contentInset = inset
                 view.scrollView.scrollIndicatorInsets = inset
-                if wasAtTop {
+                if inset == .zero {
+                    view.scrollView.contentOffset = .zero
+                } else if wasAtTop {
                     view.scrollView.contentOffset = CGPoint(x: view.scrollView.contentOffset.x, y: -inset.top)
                 }
             }
@@ -3962,6 +3968,7 @@ struct StudyWebView: UIViewRepresentable {
             popup.isOpaque = true
             popup.backgroundColor = popupBg
             popup.scrollView.backgroundColor = popupBg
+            popup.scrollView.contentInsetAdjustmentBehavior = .never
 
             let tapRecognizer = UITapGestureRecognizer(target: self, action: #selector(handleWebTap))
             tapRecognizer.cancelsTouchesInView = false
