@@ -2907,8 +2907,8 @@ enum BackupError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .invalidArchive(let msg): return "ZIP ファイルを読み込めませんでした（\(msg)）"
-        case .missingIndex: return "バックアップ内に notes.json が見つかりません。"
-        case .corruptIndex: return "バックアップ内の notes.json が壊れているため復元を中止しました。"
+        case .missingIndex: return "バックアップ内に index.json（ノート一覧）が見つかりません。"
+        case .corruptIndex: return "バックアップ内の index.json（ノート一覧）が壊れているため復元を中止しました。"
         case .unsafeEntry(let name): return "安全でないファイル名が含まれているため中止しました（\(name)）"
         case .unsupportedCompression(let m): return "未対応の圧縮方式が含まれています（method \(m)）"
         case .decompressionFailed(let name): return "展開に失敗しました（\(name)）"
@@ -3196,6 +3196,24 @@ extension NoteStore {
             totalBytes += Int64(body.count)
         }
 
+        // 未保存・空状態でも index.json を必ず同梱する
+        if !entries.contains(where: { $0.name == "index.json" }) {
+            let idxEnc = JSONEncoder()
+            idxEnc.outputFormatting = [.prettyPrinted, .sortedKeys]
+            if let data = try? idxEnc.encode(notes) {
+                entries.append((name: "index.json", data: data))
+                totalBytes += Int64(data.count)
+            }
+        }
+        if !folders.isEmpty && !entries.contains(where: { $0.name == "folders.json" }) {
+            let fEnc = JSONEncoder()
+            fEnc.outputFormatting = [.prettyPrinted, .sortedKeys]
+            if let data = try? fEnc.encode(folders) {
+                entries.append((name: "folders.json", data: data))
+                totalBytes += Int64(data.count)
+            }
+        }
+
         let summary = BackupSummary(
             version: 1,
             createdAt: Date(),
@@ -3226,17 +3244,24 @@ extension NoteStore {
         let rawEntries = try StudyZipArchive.extractZip(data: zipData)
 
         // フラット配置および単一トップフォルダ包みの両方を受け入れる
-        let normalized: [(name: String, data: Data)] = rawEntries.compactMap { entry in
+        var normalized: [(name: String, data: Data)] = rawEntries.compactMap { entry in
             let base = (entry.name as NSString).lastPathComponent
             guard !base.isEmpty else { return nil }
             return (name: base, data: entry.data)
         }
 
-        guard let indexEntry = normalized.first(where: { $0.name == "notes.json" }) else {
+        // 実際の保存ファイル名は index.json（旧互換で notes.json も受け入れる）
+        let hasIndexJSON = normalized.contains(where: { $0.name == "index.json" })
+        guard let indexEntry = normalized.first(where: { $0.name == "index.json" })
+                ?? normalized.first(where: { $0.name == "notes.json" }) else {
             throw BackupError.missingIndex
         }
         guard let decodedNotes = try? JSONDecoder().decode([NoteItem].self, from: indexEntry.data) else {
             throw BackupError.corruptIndex
+        }
+        if !hasIndexJSON && indexEntry.name == "notes.json" {
+            normalized.removeAll { $0.name == "notes.json" }
+            normalized.append((name: "index.json", data: indexEntry.data))
         }
         let folderCount: Int = {
             guard let fEntry = normalized.first(where: { $0.name == "folders.json" }),
