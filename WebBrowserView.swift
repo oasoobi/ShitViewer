@@ -1245,6 +1245,10 @@ enum WebScripts {
     static func jumpToPage(pageNumber: Int) -> String {
         return """
         (function() {
+            // スライドビューア上で #page=<数値> へ遷移すると DB 不在で画面が壊れるため拒否する
+            if (String(window.location.pathname || '').toLowerCase().indexOf('slide') !== -1) {
+                return 'is_slide';
+            }
             var input = document.querySelector('#pageNumJump input');
             if (input) {
                 var wasReadonly = input.hasAttribute('readonly');
@@ -1822,16 +1826,53 @@ private enum StudySessionStore {
         return AppConfig.studyPagePathKeywords.contains { !$0.isEmpty && path.contains($0.lowercased()) }
     }
 
+    static func isSlideURL(_ url: URL) -> Bool {
+        let path = url.path.lowercased()
+        if !AppConfig.slideViewerPath.isEmpty && path.hasSuffix(AppConfig.slideViewerPath.lowercased()) {
+            return true
+        }
+        return path.contains("slide")
+    }
+
+    static func numericSlidePageFragment(_ url: URL) -> Int? {
+        guard isSlideURL(url),
+              let frag = URLComponents(url: url, resolvingAgainstBaseURL: false)?.fragment,
+              let val = frag.components(separatedBy: "&").first(where: { $0.hasPrefix("page=") }).map({ String($0.dropFirst(5)) }),
+              !val.isEmpty,
+              val.allSatisfy({ $0.isASCII && $0.isNumber }),
+              let n = Int(val), n > 0 else { return nil }
+        return n
+    }
+
     static func saveLastStudyURL(_ urlString: String) {
-        guard isResumableStudyURL(urlString) else { return }
+        guard isResumableStudyURL(urlString), let url = URL(string: urlString) else { return }
+        // スライド画面の #page=<数値> は無効な小問IDで再起動時に空白化するため保存しない
+        if let printPage = numericSlidePageFragment(url) {
+            if let paperURL = StudyCodeEngine.buildDirectPaperURL(printPage: printPage, currentURL: urlString) {
+                UserDefaults.standard.set(paperURL.absoluteString, forKey: lastURLKey)
+            }
+            return
+        }
         UserDefaults.standard.set(urlString, forKey: lastURLKey)
     }
 
-    static func loadLastStudyURL() -> URL? {
+    static func loadLastStudyTarget() -> (url: URL, pendingPrintPage: Int?)? {
         guard let raw = UserDefaults.standard.string(forKey: lastURLKey),
               isResumableStudyURL(raw),
               let url = URL(string: raw) else { return nil }
-        return url
+        if let printPage = numericSlidePageFragment(url) {
+            if let paperURL = StudyCodeEngine.buildDirectPaperURL(printPage: printPage, currentURL: raw) {
+                UserDefaults.standard.set(paperURL.absoluteString, forKey: lastURLKey)
+                return (paperURL, printPage)
+            }
+            UserDefaults.standard.removeObject(forKey: lastURLKey)
+            return nil
+        }
+        return (url, nil)
+    }
+
+    static func loadLastStudyURL() -> URL? {
+        return loadLastStudyTarget()?.url
     }
 }
 
@@ -2494,6 +2535,12 @@ final class WebViewModel: ObservableObject {
         guard webView === currentView,
               let url = webView.url,
               isSlideViewer || url.absoluteString.lowercased().contains("slide") else { return }
+        // スライド URL に数値だけの #page=N が載っている場合は DB 不在で必ず空白化するため、
+        // ローダー監視を待たず即座に紙面ビューアへ切り替えて該当ページへジャンプする。
+        if let numericPage = StudySessionStore.numericSlidePageFragment(url),
+           fallbackToPaperViewerIfPossible(from: url, pageNum: numericPage) {
+            return
+        }
         startSlideLoaderWatchdog(for: url, attempt: 0)
     }
 
@@ -2523,7 +2570,8 @@ final class WebViewModel: ObservableObject {
     }
 
     private func fallbackToPaperViewerIfPossible(from slideURL: URL, pageNum: Int) -> Bool {
-        let targetPage = pageNum > 0 ? pageNum : currentSlideTextbookPage
+        let numericFragPage = StudySessionStore.numericSlidePageFragment(slideURL) ?? 0
+        let targetPage = pageNum > 0 ? pageNum : (currentSlideTextbookPage > 0 ? currentSlideTextbookPage : numericFragPage)
         guard targetPage > 0 else { return false }
         cancelSlideLoaderWatchdog()
         lastErrorMessage = nil
@@ -2894,11 +2942,23 @@ final class WebViewModel: ObservableObject {
         runPageJumpChain(page: page, token: token)
     }
 
+    func schedulePendingPaperJump(page: Int) {
+        guard page > 0 else { return }
+        jumpRequestToken &+= 1
+        pendingPaperJumpPage = page
+        pendingPaperJumpToken = jumpRequestToken
+    }
+
     /// 紙面ビューア上でページジャンプ＋位置合わせを実行する（共通の実行チェーン）。
     private func runPageJumpChain(page: Int, token: Int) {
         guard jumpRequestToken == token else { return }
-        webView?.evaluateJavaScript(WebScripts.jumpToPage(pageNumber: page)) { [weak self] _, _ in
+        webView?.evaluateJavaScript(WebScripts.jumpToPage(pageNumber: page)) { [weak self] res, _ in
             guard let self = self, self.jumpRequestToken == token else { return }
+            if let s = res as? String, s == "is_slide",
+               let cur = self.webView?.url,
+               self.fallbackToPaperViewerIfPossible(from: cur, pageNum: page) {
+                return
+            }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
                 guard let self = self, self.jumpRequestToken == token else { return }
                 self.webView?.evaluateJavaScript(WebScripts.verifyAndAlignPageJS(targetPage: page, allowStepAdvance: true)) { [weak self] _, _ in
@@ -3031,6 +3091,11 @@ final class WebViewModel: ObservableObject {
         lastErrorMessage = nil
         if let view = currentView, let url = view.url,
            isSlideViewer || url.absoluteString.lowercased().contains("slide") {
+            if let numericPage = StudySessionStore.numericSlidePageFragment(url),
+               fallbackToPaperViewerIfPossible(from: url, pageNum: numericPage) {
+                scheduleBookshelfRefresh()
+                return
+            }
             if hasPopup, view !== webView {
                 reopenSlideCleanly(url: url, in: view)
             } else {
@@ -3549,7 +3614,11 @@ struct StudyWebView: UIViewRepresentable {
             host?.closeAllPopups()
         }
 
-        let targetURL = StudySessionStore.loadLastStudyURL() ?? URL(string: WebViewModel.homeURLString)
+        let target = StudySessionStore.loadLastStudyTarget()
+        let targetURL = target?.url ?? URL(string: WebViewModel.homeURLString)
+        if let p = target?.pendingPrintPage {
+            model.schedulePendingPaperJump(page: p)
+        }
         if let url = targetURL {
             StudyCookieVault.restore(into: configuration.websiteDataStore.httpCookieStore) {
                 webView.load(URLRequest(url: url))
