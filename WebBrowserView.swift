@@ -727,6 +727,148 @@ enum WebScripts {
         """
     }
 
+    /// 構造化問題 DB のキャッシュ（または fetch）で指定 pageId が実在するか確認し、
+    /// 大文字小文字違いがあれば正規 pageId を返し、該当ページ番号も併せて返す。
+    static let verifySlidePageIdJS = """
+    const id = String(bookID || '').trim();
+    const sub = String(bookSub || '').trim();
+    const pid = String(pageID || '').trim();
+    if (!id || !sub || !pid) {
+        return { hasQuesDB: false, exists: true, canonicalPageId: pid, pageNum: 0 };
+    }
+    const cacheKey = sub + '/' + id;
+    if (!window.__svpQuesCache) { window.__svpQuesCache = {}; }
+    let qData = window.__svpQuesCache[cacheKey];
+    if (qData === undefined) {
+        qData = null;
+        const qTemplates = Array.isArray(structuredPaths) ? structuredPaths : [];
+        const candidates = qTemplates.map(t => String(t).replace('{sub}', encodeURIComponent(sub)).replace('{id}', encodeURIComponent(id)));
+        for (const url of candidates) {
+            try {
+                const res = await fetch(url, { credentials: 'include' });
+                if (res.ok) {
+                    qData = await res.json();
+                    break;
+                }
+            } catch (e) {}
+        }
+        window.__svpQuesCache[cacheKey] = qData;
+    }
+    if (!qData || !qData.nodes || typeof qData.nodes !== 'object') {
+        return { hasQuesDB: false, exists: true, canonicalPageId: pid, pageNum: 0 };
+    }
+    const extractPage = (pg) => {
+        if (!pg || typeof pg !== 'object') return 0;
+        const raw = pg.page || pg.page_no || pg.pageNum || pg.textbook_page || pg.textbookPage || pg.p || pg.disp_page || pg.display_page || '';
+        const rm = String(raw || '').match(/^(\\d{1,4})\\s*[-–〜~\\/]\\s*(\\d{1,4})$/);
+        if (rm) {
+            const pA = parseInt(rm[1], 10);
+            const pB = parseInt(rm[2], 10);
+            const sideHint = String(pg.side || pg.pos || pg.lr || pg.position || '').toLowerCase();
+            if (sideHint === 'right' || sideHint === 'r' || pg.is_right === true) return Math.max(pA, pB);
+            if (sideHint === 'left' || sideHint === 'l' || pg.is_left === true) return Math.min(pA, pB);
+            return pA;
+        }
+        const n = parseInt(String(raw), 10);
+        if (!isNaN(n) && n > 0) return n;
+        const ep = parseInt(String(pg.right_page || pg.page_end || pg.end_page || ''), 10);
+        return (!isNaN(ep) && ep > 0) ? ep : 0;
+    };
+    const pidLower = pid.toLowerCase();
+    let ciMatch = null;
+    for (const pages of Object.values(qData.nodes)) {
+        if (!pages || typeof pages !== 'object') continue;
+        if (Object.prototype.hasOwnProperty.call(pages, pid)) {
+            return { hasQuesDB: true, exists: true, canonicalPageId: pid, pageNum: extractPage(pages[pid]) };
+        }
+        if (!ciMatch) {
+            for (const [k, pg] of Object.entries(pages)) {
+                if (k.toLowerCase() === pidLower) {
+                    ciMatch = { key: k, pageNum: extractPage(pg) };
+                    break;
+                }
+            }
+        }
+    }
+    if (ciMatch) {
+        return { hasQuesDB: true, exists: true, canonicalPageId: ciMatch.key, pageNum: ciMatch.pageNum };
+    }
+    return { hasQuesDB: true, exists: false, canonicalPageId: '', pageNum: 0 };
+    """
+
+    /// 目次 JSON を直接 fetch して TOCEntry 互換配列で返す（紙面ビューア未読込の画面でも即表示可能）。
+    static let fetchTOCJSONJS = """
+    const params = new URLSearchParams(window.location.search);
+    const sub = String(params.get('sub') || fallbackSub || '').trim();
+    const id = String(params.get('id') || fallbackBookID || '').trim();
+    if (!sub || !id) {
+        return [];
+    }
+    const cacheKey = sub + '/' + id;
+    if (!window.__svpTOCCache) { window.__svpTOCCache = {}; }
+    let data = window.__svpTOCCache[cacheKey];
+    if (data === undefined) {
+        data = null;
+        const tTemplates = Array.isArray(indexPaths) ? indexPaths : [];
+        const candidates = tTemplates.map(t => String(t).replace('{sub}', encodeURIComponent(sub)).replace('{id}', encodeURIComponent(id)));
+        for (const url of candidates) {
+            try {
+                const res = await fetch(url, { credentials: 'include' });
+                if (res.ok) {
+                    data = await res.json();
+                    break;
+                }
+            } catch (e) {}
+        }
+        window.__svpTOCCache[cacheKey] = data;
+    }
+    if (!data || typeof data !== 'object') {
+        return [];
+    }
+    const items = [];
+    const parts = Array.isArray(data.part) ? data.part : [];
+    for (const partTitle of parts) {
+        const pt = String(partTitle || '').trim();
+        if (pt) {
+            items.push({ kind: 'chapter', title: pt, page: '', tag: 'json', idx: -1 });
+        }
+        const secMap = data[partTitle];
+        if (!secMap || typeof secMap !== 'object') continue;
+        for (const [rawKey, val] of Object.entries(secMap)) {
+            if (rawKey === 'another' || !val || typeof val !== 'object') continue;
+            const segs = String(rawKey).split('<>').map(s => s.trim()).filter(Boolean);
+            const label = segs.join(' ');
+            const p0 = (Array.isArray(val.page) && val.page.length > 0) ? parseInt(String(val.page[0]), 10) : 0;
+            const hasP0 = (!isNaN(p0) && p0 > 0);
+            if (label) {
+                items.push({
+                    kind: 'section',
+                    title: label,
+                    page: hasP0 ? ('p.' + p0) : '',
+                    tag: hasP0 ? 'jump' : '',
+                    idx: hasP0 ? p0 : -1
+                });
+            }
+            if (val.contentsName && typeof val.contentsName === 'object') {
+                for (const [subTitle, subPage] of Object.entries(val.contentsName)) {
+                    const st = String(subTitle || '').trim();
+                    if (!st) continue;
+                    const sp = parseInt(String(subPage), 10);
+                    const hasSP = (!isNaN(sp) && sp > 0);
+                    items.push({
+                        kind: 'item',
+                        title: st,
+                        page: hasSP ? ('p.' + sp) : '',
+                        tag: hasSP ? 'jump' : '',
+                        idx: hasSP ? sp : -1
+                    });
+                }
+            }
+        }
+    }
+    return items;
+    """
+
     /// 構造化問題 DBを最優先で検索し、無い教材だけ text search JSON にフォールバック
     static let searchProblemJSONJS = """
     const params = new URLSearchParams(window.location.search);
@@ -1790,6 +1932,26 @@ enum StudyCodeEngine {
         )
     }
 
+    static func savedBookContext(from urlStr: String?) -> (bookID: String, sub: String) {
+        let learnedSubs = (UserDefaults.standard.dictionary(forKey: learnedSubsKey) as? [String: String]) ?? [:]
+        var bookID = ""
+        var sub = ""
+        if let raw = urlStr, let u = URL(string: raw),
+           let comps = URLComponents(url: u, resolvingAgainstBaseURL: false) {
+            bookID = comps.queryItems?.first(where: { $0.name == "id" })?.value ?? ""
+            sub = comps.queryItems?.first(where: { $0.name == "sub" })?.value ?? ""
+        }
+        if bookID.isEmpty {
+            bookID = UserDefaults.standard.string(forKey: lastBookIDKey) ?? ""
+        }
+        if sub.isEmpty, !bookID.isEmpty {
+            sub = learnedSubs[bookID] ?? ""
+        }
+        return (bookID, sub)
+    }
+
+    /// 紙面ビューアの直リンク URL を生成する。
+    /// 紙面ビューアのハッシュは `#page=<整数>` 形式（見開き番号）。
     static func buildDirectPaperURL(printPage: Int, currentURL: String) -> URL? {
         guard !ProblemCodeConfig.paperViewerPath.isEmpty, printPage > 0,
               let baseURL = URL(string: currentURL),
@@ -1804,12 +1966,15 @@ enum StudyCodeEngine {
         let sub = (activeSub?.isEmpty == false ? activeSub : learnedSubs[bookID]) ?? ""
         guard !sub.isEmpty else { return nil }
 
+        // 紙面ビューアの URL フラグメントは見開き番号（印刷ページのおよそ半分）のため、
+        // 初期着地は安全な整数にし、読み込み完了後のページジャンプで正確な印刷ページへ合わせる。
+        let spreadGuess = max(1, (printPage + 1) / 2)
         var target = URLComponents(string: "\(scheme)://\(host)\(ProblemCodeConfig.paperViewerPath)")
         target?.queryItems = [
             URLQueryItem(name: "id", value: bookID),
             URLQueryItem(name: "sub", value: sub)
         ]
-        target?.fragment = "page=page\(printPage)"
+        target?.fragment = "page=\(spreadGuess)"
         return target?.url
     }
 }
@@ -2025,30 +2190,70 @@ final class WebViewModel: ObservableObject {
         pendingTOCLoadAfterMainFinish = false
         showTOCSheet = true
 
-        // 裏のメイン WebView が本棚／スライド／別画面で、今スライドビューを表示している場合：
-        // その本の紙面ビューアを裏のメイン WebView で読み込んでから目次を取る。
-        // （再起動後など popup なしでメイン自体がスライドを開いている場合にも対応）
-        if let main = webView {
-            let mainURLStr = main.url?.absoluteString ?? ""
-            if !isPaperViewerURL(mainURLStr),
-               (hasPopup || isSlideViewer),
-               let slideURL = currentView?.url?.absoluteString,
-               let paperURL = StudyCodeEngine.buildDirectPaperURL(
-                   printPage: max(1, currentSlideTextbookPage),
-                   currentURL: slideURL
-               ) {
-                tocEntries = []
-                isLoadingTOC = true
-                pendingTOCLoadAfterMainFinish = true
-                main.load(URLRequest(url: paperURL))
-                return
-            }
-        }
-
         if tocEntries.isEmpty {
             isLoadingTOC = true
         }
-        pollReadTOCEntries(token: token, attemptsLeft: 5)
+
+        // メイン WebView がすでに紙面ビューアなら、まず高速な DOM 読み取りを試す。
+        // 取れない場合やスライドビューア表示中は、裏画面をリロードせず目次 JSON を直接取得する。
+        if let main = webView, isPaperViewerURL(main.url?.absoluteString ?? "") {
+            pollReadTOCEntries(token: token, attemptsLeft: 3)
+        } else {
+            fetchTOCEntriesFromJSON(token: token)
+        }
+    }
+
+    private func tocIndexJSONPaths() -> [String] {
+        var paths: [String] = []
+        for t in AppConfig.textSearchJSONPaths {
+            let replaced = t.replacingOccurrences(of: "search.json", with: "index.json")
+            if replaced != t, !paths.contains(replaced) {
+                paths.append(replaced)
+            }
+        }
+        return paths
+    }
+
+    private func fetchTOCEntriesFromJSON(token: Int) {
+        guard tocLoadToken == token else { return }
+        guard let targetView = currentView ?? webView else {
+            isLoadingTOC = false
+            return
+        }
+        let ctx = StudyCodeEngine.savedBookContext(from: currentView?.url?.absoluteString ?? webView?.url?.absoluteString)
+        let paths = tocIndexJSONPaths()
+        guard !paths.isEmpty else {
+            isLoadingTOC = false
+            return
+        }
+        targetView.callAsyncJavaScript(
+            WebScripts.fetchTOCJSONJS,
+            arguments: [
+                "fallbackBookID": ctx.bookID,
+                "fallbackSub": ctx.sub,
+                "indexPaths": paths
+            ],
+            in: nil,
+            in: .page
+        ) { [weak self] result in
+            guard let self = self else { return }
+            DispatchQueue.main.async {
+                guard self.tocLoadToken == token else { return }
+                var parsed: [TOCEntry] = []
+                if case .success(let value) = result, let arr = value as? [[String: Any]] {
+                    parsed = arr.compactMap { dict in
+                        guard let kind = dict["kind"] as? String,
+                              let title = dict["title"] as? String else { return nil }
+                        let page = dict["page"] as? String ?? ""
+                        let tag = dict["tag"] as? String ?? ""
+                        let idx = (dict["idx"] as? Int) ?? (dict["idx"] as? NSNumber)?.intValue ?? -1
+                        return TOCEntry(kind: kind, title: title, page: page, tag: tag, idx: idx)
+                    }
+                }
+                self.tocEntries = parsed
+                self.isLoadingTOC = false
+            }
+        }
     }
 
     private func pollReadTOCEntries(token: Int, attemptsLeft: Int) {
@@ -2084,15 +2289,14 @@ final class WebViewModel: ObservableObject {
             }
             let curStr = main.url?.absoluteString ?? ""
             if attemptsLeft > 0 && (self.isPaperViewerURL(curStr) || self.isLoading) {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
                     self?.pollReadTOCEntries(token: token, attemptsLeft: attemptsLeft - 1)
                 }
                 return
             }
+            // DOM に目次が無い／初期化待ちの場合は JSON 直接取得へフォールバックする
             DispatchQueue.main.async {
-                guard self.tocLoadToken == token else { return }
-                self.tocEntries = []
-                self.isLoadingTOC = false
+                self.fetchTOCEntriesFromJSON(token: token)
             }
         }
     }
@@ -2100,6 +2304,12 @@ final class WebViewModel: ObservableObject {
     func selectTOCEntry(_ entry: TOCEntry) {
         guard entry.idx >= 0, !entry.tag.isEmpty else { return }
         showTOCSheet = false
+        if entry.tag == "jump" {
+            if entry.idx > 0 {
+                jumpToPageNumber(entry.idx)
+            }
+            return
+        }
         let js = WebScripts.clickTOCEntry(tag: entry.tag, idx: entry.idx)
         webView?.evaluateJavaScript(js) { [weak self] _, _ in
             DispatchQueue.main.async {
@@ -2305,10 +2515,42 @@ final class WebViewModel: ObservableObject {
         }
     }
 
+    private func extractFragmentPageValue(from url: URL) -> String {
+        guard let frag = URLComponents(url: url, resolvingAgainstBaseURL: false)?.fragment else { return "" }
+        return frag.components(separatedBy: "&")
+            .first(where: { $0.hasPrefix("page=") })
+            .map { String($0.dropFirst(5)) } ?? ""
+    }
+
+    private func fallbackToPaperViewerIfPossible(from slideURL: URL, pageNum: Int) -> Bool {
+        let targetPage = pageNum > 0 ? pageNum : currentSlideTextbookPage
+        guard targetPage > 0 else { return false }
+        cancelSlideLoaderWatchdog()
+        lastErrorMessage = nil
+        if hasPopup {
+            if isMainWebViewOnSameBookPaperViewer() {
+                jumpToPageNumber(targetPage)
+                return true
+            }
+        }
+        if let paperURL = StudyCodeEngine.buildDirectPaperURL(printPage: targetPage, currentURL: slideURL.absoluteString) {
+            jumpRequestToken &+= 1
+            let token = jumpRequestToken
+            pendingPaperJumpPage = targetPage
+            pendingPaperJumpToken = token
+            if hasPopup {
+                closePopup()
+            }
+            webView?.load(URLRequest(url: paperURL))
+            return true
+        }
+        return false
+    }
+
     private func startSlideLoaderWatchdog(for url: URL, attempt: Int = 0) {
         slideLoaderWatchdogToken &+= 1
         let token = slideLoaderWatchdogToken
-        let delay: TimeInterval = (attempt == 0) ? 4.0 : 5.5
+        let delay: TimeInterval = (attempt == 0) ? 3.5 : 4.5
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self = self, self.slideLoaderWatchdogToken == token else { return }
             guard let view = self.currentView,
@@ -2332,9 +2574,44 @@ final class WebViewModel: ObservableObject {
                     return
                 }
 
-                // 1回目: readyState が complete なのに中身が空なら reload() せず新規ロードでやり直す
+                // 1回目: pageId が問題 DB に無ければ即座に紙面ビューアへフォールバックする
+                // （存在しない pageId はスライド初期化が必ず例外で停止するためリロードしても復旧しない）
                 if attempt == 0 {
                     if readyState == "complete" {
+                        let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+                        let bookID = comps?.queryItems?.first(where: { $0.name == "id" })?.value ?? ""
+                        let sub = comps?.queryItems?.first(where: { $0.name == "sub" })?.value ?? ""
+                        let pid = self.extractFragmentPageValue(from: url)
+                        if !bookID.isEmpty && !sub.isEmpty && !pid.isEmpty {
+                            view.callAsyncJavaScript(
+                                WebScripts.verifySlidePageIdJS,
+                                arguments: [
+                                    "bookID": bookID,
+                                    "bookSub": sub,
+                                    "pageID": pid,
+                                    "structuredPaths": AppConfig.structuredSearchJSONPaths
+                                ],
+                                in: nil,
+                                in: .page
+                            ) { [weak self] vResult in
+                                DispatchQueue.main.async {
+                                    guard let self = self, self.slideLoaderWatchdogToken == token else { return }
+                                    if case .success(let val) = vResult,
+                                       let dict = val as? [String: Any],
+                                       let hasDB = dict["hasQuesDB"] as? Bool, hasDB,
+                                       let exists = dict["exists"] as? Bool, !exists {
+                                        if self.fallbackToPaperViewerIfPossible(from: url, pageNum: self.currentSlideTextbookPage) {
+                                            return
+                                        }
+                                        view.evaluateJavaScript(WebScripts.forceHideSlideLoaderJS, completionHandler: nil)
+                                        self.lastErrorMessage = "この問題の小問スライドが見つかりませんでした。目次やページ番号から開いてください。"
+                                        return
+                                    }
+                                    self.reopenSlideCleanly(url: url, in: view)
+                                }
+                            }
+                            return
+                        }
                         self.reopenSlideCleanly(url: url, in: view)
                     } else {
                         self.startSlideLoaderWatchdog(for: url, attempt: 1)
@@ -2342,19 +2619,86 @@ final class WebViewModel: ObservableObject {
                     return
                 }
 
-                // 2回目でも解消しない場合は無限黒画面を解除し、再試行できるエラーを出す
+                // 2回目でも解消しない場合は、紙面ページが分かれば紙面ビューアへ切り替える
+                if self.fallbackToPaperViewerIfPossible(from: url, pageNum: self.currentSlideTextbookPage) {
+                    return
+                }
                 view.evaluateJavaScript(WebScripts.forceHideSlideLoaderJS, completionHandler: nil)
-                self.lastErrorMessage = "スライドの読み込みが完了しませんでした。再読み込みを試してください。"
+                self.lastErrorMessage = "スライドの読み込みが完了しませんでした。目次やページ指定で紙面から開いてください。"
             }
         }
     }
 
     func selectSearchHit(_ hit: ProblemSearchHit, preferPaper: Bool = false) {
+        selectSearchHit(hit, preferPaper: preferPaper, slidePageVerified: false)
+    }
+
+    private func selectSearchHit(_ hit: ProblemSearchHit, preferPaper: Bool, slidePageVerified: Bool) {
         if preferPaper, hit.pageNum > 0 {
             jumpToPageNumber(hit.pageNum)
             return
         }
         if !hit.slideURL.isEmpty, let url = URL(string: hit.slideURL) {
+            let isSlideTarget = !AppConfig.slideViewerPath.isEmpty && url.path.hasSuffix(AppConfig.slideViewerPath)
+            // 小問スライドを開く前に問題 DB で pageId の実在チェックを行い、
+            // 存在しないコード／ページ番号による黒画面無限ロードを防ぐ。
+            if isSlideTarget && !slidePageVerified, let checker = currentView ?? webView {
+                let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+                let bookID = comps?.queryItems?.first(where: { $0.name == "id" })?.value ?? ""
+                let sub = comps?.queryItems?.first(where: { $0.name == "sub" })?.value ?? ""
+                let pid = extractFragmentPageValue(from: url)
+                if !bookID.isEmpty && !sub.isEmpty && !pid.isEmpty {
+                    slideNavigationToken &+= 1
+                    let verifyToken = slideNavigationToken
+                    checker.callAsyncJavaScript(
+                        WebScripts.verifySlidePageIdJS,
+                        arguments: [
+                            "bookID": bookID,
+                            "bookSub": sub,
+                            "pageID": pid,
+                            "structuredPaths": AppConfig.structuredSearchJSONPaths
+                        ],
+                        in: nil,
+                        in: .page
+                    ) { [weak self] result in
+                        DispatchQueue.main.async {
+                            guard let self = self, self.slideNavigationToken == verifyToken else { return }
+                            if case .success(let val) = result, let dict = val as? [String: Any] {
+                                let hasDB = (dict["hasQuesDB"] as? Bool) ?? false
+                                let exists = (dict["exists"] as? Bool) ?? true
+                                let dbPage = (dict["pageNum"] as? Int) ?? (dict["pageNum"] as? NSNumber)?.intValue ?? 0
+                                let resolvedPage = hit.pageNum > 0 ? hit.pageNum : dbPage
+                                if hasDB && !exists {
+                                    // 無効な小問 ID ならスライドを開かず紙面ビューアへ切り替える
+                                    if !self.fallbackToPaperViewerIfPossible(from: url, pageNum: resolvedPage) {
+                                        self.lastErrorMessage = "「\(hit.title)」の小問スライドが見つかりませんでした（ページ番号が未登録です）"
+                                    }
+                                    return
+                                }
+                                let canonical = (dict["canonicalPageId"] as? String) ?? pid
+                                var updatedURL = hit.slideURL
+                                if !canonical.isEmpty && canonical != pid,
+                                   var uc = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+                                    uc.fragment = "page=\(canonical)"
+                                    updatedURL = uc.url?.absoluteString ?? hit.slideURL
+                                }
+                                let adjusted = ProblemSearchHit(
+                                    title: hit.title,
+                                    pageNum: resolvedPage,
+                                    pageLabel: resolvedPage > 0 ? "P\(resolvedPage)" : hit.pageLabel,
+                                    slideURL: updatedURL,
+                                    snippet: hit.snippet
+                                )
+                                self.selectSearchHit(adjusted, preferPaper: false, slidePageVerified: true)
+                                return
+                            }
+                            self.selectSearchHit(hit, preferPaper: false, slidePageVerified: true)
+                        }
+                    }
+                    return
+                }
+            }
+
             showTOCSheet = false
             closeSlideDrawer()
             lastErrorMessage = nil

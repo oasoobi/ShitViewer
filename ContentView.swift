@@ -2558,13 +2558,16 @@ struct ContentView: View {
             }
             let result = AssignmentMatcher.rankCandidates(item: item, allItems: allItems, hits: hits)
             if let best = result.best {
-                self.store.updateAssignmentLink(
-                    itemID: item.id,
-                    in: parentNoteID,
-                    textbookPage: best.pageNum > 0 ? best.pageNum : nil,
-                    slideURL: best.slideURL.isEmpty ? nil : best.slideURL,
-                    problemTitle: best.title
-                )
+                let isSyntheticDirect = (best.pageNum == 0 && best.pageLabel == "直リンク")
+                if !isSyntheticDirect {
+                    self.store.updateAssignmentLink(
+                        itemID: item.id,
+                        in: parentNoteID,
+                        textbookPage: best.pageNum > 0 ? best.pageNum : nil,
+                        slideURL: best.slideURL.isEmpty ? nil : best.slideURL,
+                        problemTitle: best.title
+                    )
+                }
                 self.webModel.selectSearchHit(best, preferPaper: false)
                 return
             }
@@ -2651,13 +2654,16 @@ struct ContentView: View {
             }
             let result = AssignmentMatcher.rankCandidates(item: item, allItems: allItems, hits: hits)
             if let best = result.best {
-                self.store.updateAssignmentLink(
-                    itemID: item.id,
-                    in: parentNoteID,
-                    textbookPage: best.pageNum > 0 ? best.pageNum : nil,
-                    slideURL: best.slideURL.isEmpty ? nil : best.slideURL,
-                    problemTitle: best.title
-                )
+                let isSyntheticDirect = (best.pageNum == 0 && best.pageLabel == "直リンク")
+                if !isSyntheticDirect {
+                    self.store.updateAssignmentLink(
+                        itemID: item.id,
+                        in: parentNoteID,
+                        textbookPage: best.pageNum > 0 ? best.pageNum : nil,
+                        slideURL: best.slideURL.isEmpty ? nil : best.slideURL,
+                        problemTitle: best.title
+                    )
+                }
                 self.webModel.selectSearchHit(best, preferPaper: false)
                 let chapSuffix = best.snippet.isEmpty ? "" : "（\(best.snippet)）"
                 if openInScratchpad {
@@ -5187,13 +5193,16 @@ private struct AssignmentListSheet: View {
 
             let result = AssignmentMatcher.rankCandidates(item: item, allItems: self.allItems, hits: hits)
             if let best = result.best {
-                self.store.updateAssignmentLink(
-                    itemID: item.id,
-                    in: self.noteID,
-                    textbookPage: best.pageNum > 0 ? best.pageNum : nil,
-                    slideURL: best.slideURL.isEmpty ? nil : best.slideURL,
-                    problemTitle: best.title
-                )
+                let isSyntheticDirect = (best.pageNum == 0 && best.pageLabel == "直リンク")
+                if !isSyntheticDirect {
+                    self.store.updateAssignmentLink(
+                        itemID: item.id,
+                        in: self.noteID,
+                        textbookPage: best.pageNum > 0 ? best.pageNum : nil,
+                        slideURL: best.slideURL.isEmpty ? nil : best.slideURL,
+                        problemTitle: best.title
+                    )
+                }
                 self.webModel.selectSearchHit(best, preferPaper: false)
                 let chapSuffix = best.snippet.isEmpty ? "" : "（\(best.snippet)）"
                 if openScratchpad || self.isFromScratchpad {
